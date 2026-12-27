@@ -52,6 +52,7 @@ UI.lan = (() => {
       if (done) { document.dispatchEvent(new Event("lan-changed")); await load(); } else b.disabled = false;
     });
     again.onclick = load;
+    d.querySelector("a.btn").onclick = () => d.close();
     d.querySelector("[data-x]").onclick = () => d.close();
     d.onclose = () => d.remove();
     d.showModal();

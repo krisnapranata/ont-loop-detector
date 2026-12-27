@@ -779,6 +779,7 @@
         <div class="hero-actions">
           ${summon.length ? `<button type="button" class="btn summon-main" data-summon="${esc(JSON.stringify(summon))}" data-id="${esc(ctx.id)}">${ICON.refresh}<span>Summon</span></button>` : ""}
           <button type="button" class="btn" data-act="reboot">${ICON.power}<span>Reboot</span></button>
+          ${UI.lan.button(ctx.id, String(val(ctx.doc, "DeviceID.SerialNumber") || ctx.id), 0, "Port LAN")}
           <details class="menu"><summary class="btn-icon" title="Aksi lain" aria-label="Aksi lain">${ICON.more}</summary>
             <div class="menu-pop">
               <button type="button" data-act="refreshAll">${ICON.refresh}Ambil ulang semua</button>

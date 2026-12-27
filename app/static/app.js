@@ -331,6 +331,7 @@
         <span class="chip ${esc(x.level)}">${ICON[x.level] || ""}${esc(LEVEL[x.level] || x.level)}</span>
       </summary>
       <div class="detail">
+        <div class="toolbar">${UI.lan.button(x.id, x.name, 0)}<a class="btn" href="genieacs#device/${encodeURIComponent(x.id)}">Buka di GenieACS</a></div>
         <ul class="reasons">${x.reasons.map((r) => `<li><span class="pts">+${r.points}</span><span>${esc(r.text)}</span></li>`).join("")}</ul>
         ${x.wifi.length ? `<h4>SSID</h4><p>${x.wifi.map(esc).join(", ")}</p>` : ""}
         ${x.links.length ? `<h4>Modem lain yang terkait</h4><ul class="links">${linksHtml(x.links)}</ul>` : ""}
