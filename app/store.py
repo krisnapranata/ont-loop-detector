@@ -22,6 +22,12 @@ CREATE INDEX IF NOT EXISTS scores_dev ON scores(device_id, ts);
 CREATE TABLE IF NOT EXISTS moves (
   ts INTEGER, mac TEXT, events INTEGER, ports TEXT, kind TEXT, onts TEXT, flapping INTEGER);
 CREATE INDEX IF NOT EXISTS moves_ts ON moves(ts);
+CREATE TABLE IF NOT EXISTS chains (
+  id TEXT PRIMARY KEY, parent TEXT, name TEXT, serial TEXT, mac TEXT, port TEXT, note TEXT);
+CREATE TABLE IF NOT EXISTS cuts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, device_id TEXT, serial TEXT, name TEXT, port INTEGER,
+  ts INTEGER, done INTEGER, on_ts INTEGER, incident_id INTEGER, verdict TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS causes (incident_id INTEGER PRIMARY KEY, node_id TEXT, label TEXT, note TEXT, ts INTEGER);
 """
 
 
@@ -88,6 +94,52 @@ class Store:
         with self._lock, self._db:
             self._db.execute("UPDATE incidents SET end_ts=? WHERE id=?", (ts, inc_id))
 
+    # ------------------------------------------------------------ rantai modem dan penyebab dari lapangan
+    def chains(self) -> list[dict]:
+        with self._lock:
+            return [dict(r) for r in self._db.execute("SELECT * FROM chains ORDER BY name COLLATE NOCASE, id")]
+
+    def save_chain(self, n: dict) -> None:
+        with self._lock, self._db:
+            self._db.execute("INSERT OR REPLACE INTO chains VALUES (:id,:parent,:name,:serial,:mac,:port,:note)", n)
+
+    def delete_chain(self, nid: str) -> None:
+        with self._lock, self._db:
+            self._db.execute("DELETE FROM chains WHERE id=?", (nid,))
+
+    def set_cause(self, inc_id: int, node_id: str, label: str, note: str) -> None:
+        """Label disimpan apa adanya supaya riwayat tetap terbaca walau modemnya dihapus dari rantai."""
+        with self._lock, self._db:
+            self._db.execute("DELETE FROM causes WHERE incident_id=?", (inc_id,))
+            if label or note:
+                self._db.execute("INSERT INTO causes VALUES (?,?,?,?,?)", (inc_id, node_id, label, note, int(time.time())))
+
+    # ------------------------------------------------------------ port LAN yang dimatikan dari aplikasi
+    def add_cut(self, device_id: str, serial: str, name: str, port: int, done: bool, incident_id: int | None) -> None:
+        self.close_cut(device_id, port)
+        with self._lock, self._db:
+            self._db.execute("INSERT INTO cuts(device_id, serial, name, port, ts, done, incident_id) VALUES (?,?,?,?,?,?,?)",
+                             (device_id, serial, name, port, int(time.time()), int(done), incident_id))
+
+    def close_cut(self, device_id: str, port: int) -> None:
+        with self._lock, self._db:
+            self._db.execute("UPDATE cuts SET on_ts=? WHERE device_id=? AND port=? AND on_ts IS NULL",
+                             (int(time.time()), device_id, port))
+
+    def cuts(self, incident_id: int | None, still_off: bool = False) -> list[dict]:
+        """Port yang dimatikan selama kejadian itu; still_off: juga semua yang belum dinyalakan lagi."""
+        with self._lock:
+            return [dict(r) for r in self._db.execute(
+                "SELECT * FROM cuts WHERE incident_id=? OR (? AND on_ts IS NULL) ORDER BY id", (incident_id, int(still_off)))]
+
+    def judge_cut(self, cut_id: int, verdict: str) -> None:
+        with self._lock, self._db:
+            self._db.execute("UPDATE cuts SET verdict=? WHERE id=?", (verdict, cut_id))
+
+    def cause_counts(self) -> dict[str, int]:
+        with self._lock:
+            return dict(self._db.execute("SELECT node_id, COUNT(*) FROM causes WHERE node_id<>'' GROUP BY node_id").fetchall())
+
     def prune(self, days: int) -> None:
         cut = int(time.time()) - days * 86400
         with self._lock, self._db:
@@ -100,6 +152,15 @@ class Store:
         with self._lock:
             r = self._db.execute("SELECT id FROM incidents WHERE end_ts IS NULL ORDER BY id DESC LIMIT 1").fetchone()
         return r["id"] if r else None
+
+    def last_active(self, inc_id: int) -> tuple[int, int]:
+        """(mulai, terakhir terbukti loop) untuk kejadian yang masih terbuka saat aplikasi dinyalakan ulang."""
+        with self._lock:
+            start = self._db.execute("SELECT start_ts FROM incidents WHERE id=?", (inc_id,)).fetchone()[0]
+            q = "SELECT MAX(ts) FROM samples WHERE ts>=? AND "
+            last = (self._db.execute(q + "blocked>0", (start,)).fetchone()[0]
+                    or self._db.execute(q + "loop_active>0", (start,)).fetchone()[0])
+        return start, last or start
 
     def series(self, since: int, max_points: int = 720) -> dict:
         with self._lock:
@@ -144,11 +205,31 @@ class Store:
         ]
         return {"start": start, "end": end, "samples": n, "macs": macs}
 
-    def incidents(self, limit: int = 20) -> list[dict]:
+    def incident(self, inc_id: int) -> dict | None:
+        """Satu kejadian lengkap: tersangka, penyebab dari lapangan, MAC yang berpindah, dan dampak ke hotspot."""
+        found = self.incidents(1, inc_id)
+        if not found:
+            return None
+        i = found[0]
+        end = i["end_ts"] or int(time.time())
         with self._lock:
-            rows = self._db.execute("SELECT * FROM incidents ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+            r = self._db.execute("SELECT MIN(hotspot_active), MAX(hotspot_active), MAX(flap_macs) FROM samples"
+                                 " WHERE ts>=? AND ts<=?", (i["start_ts"], end)).fetchone()
+        mv = self.moves(i["start_ts"], end)
+        return {**i, "hotspot_min": r[0], "hotspot_max": r[1], "flap_max": r[2], "macs": mv["macs"][:50],
+                "mac_total": len(mv["macs"]), "has_samples": mv["samples"] > 0,
+                "cuts": self.cuts(inc_id)}
+
+    def incidents(self, limit: int = 20, inc_id: int | None = None) -> list[dict]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT i.*, c.node_id, c.label, c.note, c.ts AS cause_ts FROM incidents i"
+                " LEFT JOIN causes c ON c.incident_id=i.id WHERE ? IS NULL OR i.id=? ORDER BY i.id DESC LIMIT ?",
+                (inc_id, inc_id, limit)).fetchall()
         return [
             {"id": r["id"], "start_ts": r["start_ts"], "end_ts": r["end_ts"],
+             "cause": {"node_id": r["node_id"], "label": r["label"], "note": r["note"], "ts": r["cause_ts"]}
+             if r["cause_ts"] else None,
              "blocked_vlans": json.loads(r["blocked_vlans"] or "[]"), "suspects": json.loads(r["suspects"] or "[]")}
             for r in rows
         ]

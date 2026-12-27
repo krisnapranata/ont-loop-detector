@@ -42,11 +42,11 @@ def test_place_comes_from_wifi_name_and_skips_factory_ssid():
     assert o.pppoe == "" and o.label == "KIOS 12"
 
 
-def test_two_foreign_wifi_clients_on_lan_prove_the_culprit():
+def test_foreign_wifi_clients_on_lan_are_a_lead_not_proof():
     r = net([eth(A), eth(B)], {A: T1, B: T1})
     s = r["suspects"][0]
-    assert (s["id"], s["level"]) == ("x", "kuat")
-    assert r["culprit"]["id"] == "x" and r["culprit"]["sure"]
+    assert (s["id"], s["level"]) == ("x", "berisiko")  # modem turunan yang sah juga terlihat begini
+    assert r["culprit"]["id"] == "x" and not r["culprit"]["sure"]
     assert s["name"] == "GANG MAWAR"  # komentar PPPoE lebih jelas daripada nama Wi-Fi
     k = s["links"][0]
     assert (k["id"], k["name"], k["trunk_name"], k["kind"], len(k["macs"])) == ("y", "RUMAH Y", "OLT DUA", "wifi", 2)
@@ -85,7 +85,7 @@ def test_parsers():
 
 
 def test_strong_suspect_is_remembered_for_the_whole_incident():
-    strong = net([eth(A), eth(B)], {A: T1, B: T1})
+    strong = net([eth(A)], {A: T1}, flaps=[FlapEvent(A, 200, "Gi1/0/47", "Gi1/0/48", s) for s in (1, 5, 9)])
     weak = net([eth(A)], {A: T1})
     st = Store(":memory:")
     i = st.open_incident(weak)
@@ -118,7 +118,7 @@ def test_acs_is_read_more_often_during_a_loop(monkeypatch):
 
 def test_suspicious_ssids_are_listed_with_their_role():
     r = net([eth(A), eth(B)], {A: T1, B: T1})
-    assert [(w["ssid"], w["role"]) for w in r["suspect_ssids"]] == [("NET@RUMAH X", "tersangka"), ("NET@RUMAH Y", "terkait")]
+    assert [(w["ssid"], w["role"]) for w in r["suspect_ssids"]] == [("NET@RUMAH X", "dugaan"), ("NET@RUMAH Y", "terkait")]
     assert "NET@RUMAH X" in msg_loop_start(r)
     assert net([eth(A), eth(B)], {A: T1, B: T1}, blocked=False)["suspect_ssids"] == []
 

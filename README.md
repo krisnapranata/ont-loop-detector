@@ -32,8 +32,8 @@ Setiap ONT diberi skor:
 | Klien Wi-Fi milik ONT lain masuk lewat kabel LAN | +20, atau +40 bila saat loop ada ≥ 2 klien dari trunk OLT lain |
 | ONT baru menyala (di bawah `RECENT_REBOOT_HOURS`) dan punya sinyal lain | +10 |
 
-- **Tersangka kuat**: skor ≥ 60 **dan** ada bukti: perangkat di port LAN-nya sedang berpindah port, atau saat loop
-  ada ≥ 2 klien Wi-Fi dari trunk OLT lain yang masuk lewat kabel LAN-nya.
+- **Tersangka kuat**: skor ≥ 60 **dan** ada bukti: perangkat di port LAN-nya sedang berpindah port saat loop.
+  Tetap perlu dibuktikan di lapangan atau dengan mematikan port LAN-nya.
 - **Berisiko**: skor 30–59. Belum menimbulkan loop, tetapi punya perangkat di port LAN yang bisa memicunya.
 - Satu kali pindah port dianggap roaming biasa; MAC baru dihitung bila pindah ≥ `FLAP_MIN_EVENTS` kali dalam `FLAP_WINDOW_SEC`.
 
@@ -45,6 +45,22 @@ MikroTik (hanya yang sedang online), lalu dari nama Wi-Fi ONT (teks setelah `@`)
 `description` port trunk di switch. Bagian "SSID yang mencurigakan" memuat
 SSID milik tersangka, milik modem yang terkait, dan tempat perangkat yang berpindah-pindah tersambung;
 dua yang terakhir hanya petunjuk. SSID AP/repeater yang tidak terdaftar di ACS tidak bisa dibaca. Tersangka sepanjang kejadian tersimpan di "Riwayat kejadian".
+Status di dashboard mengikuti keadaan **saat ini**. "Loop sedang terjadi" hanya tampil bila ada VLAN yang diblokir
+router, MAC router kembali dari jaringan, badai broadcast, atau banyak perangkat pindah port dalam satu menit.
+Begitu tanda itu hilang, judulnya berubah, dan kejadiannya menjadi catatan "Loop terakhir" yang bisa dibuka
+detailnya. Di sana teknisi bisa mencatat penyebab sebenarnya. Selama loop, switch dan router dibaca tiap
+`FAST_INTERVAL_LOOP_SEC` (10 detik).
+
+**Rantai modem** (menu Rantai) mencatat modem yang mendapat hotspot dari port LAN modem lain, bertingkat:
+induk, turunan pertama, turunan kedua, dan seterusnya. Modem turunan biasanya tidak ada di ACS, jadi daftar ini
+diisi sendiri. Isi juga MAC di stikernya. Saat loop, aplikasi menampilkan rantai yang modemnya terlihat di dua OLT
+atau pernah jadi penyebab, berikut kabel yang perlu dicabut.
+
+**Menguji lewat port LAN.** Tombol "Buka port LAN" di dashboard membaca port modem itu lewat ACS, dan tiap port bisa
+dimatikan atau dinyalakan. Setelah satu port dimatikan saat loop, aplikasi menilai hasilnya paling lama 7 menit:
+bila loop berhenti, lokasi itu dicatat sebagai penyebab; bila tidak, port itu diminta dinyalakan lagi. Matikan satu
+port saja setiap kali. Port yang masih mati selalu terlihat di dashboard. Tidak semua modem mendukung ini.
+
 Selama loop, data ACS dibaca tiap `ACS_INTERVAL_LOOP_SEC` (60 detik). Kesegarannya tetap bergantung pada
 jadwal inform ONT, dan ONT tanpa data host tidak bisa dinilai.
 
@@ -185,6 +201,9 @@ app/collectors/   pengambil data + parser (genieacs, cisco, mikrotik), hanya mem
 app/manage/       kelola perangkat dari menu GenieACS/Switch/MikroTik (satu-satunya yang mengubah perangkat);
                   genieacs_ui.py = klien API UI GenieACS, acs_expr.py = pengurai ekspresi GenieACS
 app/web_manage.py rute halaman dan API menu kelola
+app/chains.py     aturan rantai modem (induk dan turunan)
+app/manage/lan.py matikan/nyalakan port LAN ONT lewat ACS
+app/web_chains.py rute rantai modem dan catatan penyebab loop
 app/detector.py   mesin skor (fungsi murni)
 app/monitor.py    penjadwal, pencatat kejadian, pemicu notifikasi
 app/store.py      SQLite (deret waktu chart, riwayat kejadian, riwayat skor)

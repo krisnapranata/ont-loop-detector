@@ -61,11 +61,14 @@ class Config:
     flap_window_sec: int = 180
     flap_min_events: int = 3
     loop_min_flapping_macs: int = 3
+    loop_min_moving_macs: int = 10  # MAC berbeda yang pindah trunk dalam 1 menit: tanda loop walau VLAN tidak diblokir
+    storm_pps: int = 1000  # broadcast masuk per detik dari satu trunk OLT yang dianggap badai
     recent_reboot_hours: float = 6.0
     score_strong: int = 60
     score_risk: int = 30
     # Jadwal
     fast_interval_sec: int = 30
+    fast_interval_loop_sec: int = 10  # selama loop dan saat memastikan loop sudah berhenti
     acs_interval_sec: int = 300
     acs_interval_loop_sec: int = 60  # selama loop, data ACS dibaca lebih sering supaya penyebabnya cepat ketemu
     retention_days: int = 14

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import socket
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
@@ -27,6 +28,9 @@ class FlapEvent:
 class SwitchData:
     flaps: list[FlapEvent] = field(default_factory=list)
     mac_ports: dict[int, dict[str, str]] = field(default_factory=dict)  # vlan -> {mac: port}
+    bcast_in: dict[str, int] = field(default_factory=dict)  # trunk OLT -> penghitung broadcast masuk
+    bcast_pps: dict[str, float] = field(default_factory=dict)  # diisi monitor dari dua pembacaan berurutan
+    read_at: float = 0.0
     port_names: dict[str, str] = field(default_factory=dict)  # port -> deskripsi yang ditulis di switch
 
 
@@ -81,6 +85,26 @@ def parse_mac_table(text: str) -> dict[int, dict[str, str]]:
 
 
 _DESCROW = re.compile(r"^(\S+)[ \t]+(?:up|down|admin down|deleted)[ \t]+(?:up|down)[ \t]+(\S.*?)\s*$", re.M)
+
+
+def parse_bcast(text: str) -> dict[str, int]:
+    """Kolom InBcastPkts dari `show interfaces <port> counters`."""
+    out: dict[str, int] = {}
+    incoming = False
+    for line in (text or "").splitlines():
+        f = line.split()
+        if f[:1] == ["Port"]:
+            incoming = "InBcastPkts" in line
+        elif incoming and len(f) == 5 and all(x.isdigit() for x in f[1:]):
+            out[f[0]] = int(f[4])
+    return out
+
+
+def set_bcast_rate(new: SwitchData, old: SwitchData | None) -> None:
+    """Laju broadcast sejak pembacaan sebelumnya. Penghitung yang mundur (switch dinyalakan ulang) diabaikan."""
+    dt = new.read_at - old.read_at if old else 0
+    if dt > 0:
+        new.bcast_pps = {p: (n - old.bcast_in[p]) / dt for p, n in new.bcast_in.items() if n >= old.bcast_in.get(p, n + 1)}
 
 
 def parse_descriptions(text: str) -> dict[str, str]:
@@ -215,7 +239,10 @@ def fetch(cfg: Config) -> SwitchData:
         log = s.run("show logging | include MACFLAP")
         tables = s.run(f"show mac address-table vlan {cfg.hotspot_vlan}")
         tables += "\n" + s.run(f"show mac address-table vlan {cfg.tr069_vlan}")
+        counters = "\n".join(s.run(f"show interfaces {t} counters") for t in cfg.olt_trunks)
+        read_at = time.time()
         names = parse_descriptions(s.run("show interfaces description"))
     finally:
         s.close()
-    return SwitchData(flaps=parse_flaps(log, now), mac_ports=parse_mac_table(tables), port_names=names)
+    return SwitchData(flaps=parse_flaps(log, now), mac_ports=parse_mac_table(tables), port_names=names,
+                      bcast_in=parse_bcast(counters), read_at=read_at)

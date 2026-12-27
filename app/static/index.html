@@ -12,7 +12,7 @@
   <div class="brand">
     <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 4a8 8 0 1 1-7.4 5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><path d="M4 3.5V9h5.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12" cy="12" r="2.4" fill="currentColor"/></svg>
     <span>ONT Loop Detector</span>
-    <nav class="nav" aria-label="Menu utama"><a href="./" aria-current="page">Dashboard</a><a href="genieacs">GenieACS</a><a href="switch">Switch</a><a href="mikrotik">MikroTik</a><a href="pengaturan">Pengaturan</a></nav>
+    <nav class="nav" aria-label="Menu utama"><a href="./" aria-current="page">Dashboard</a><a href="rantai">Rantai</a><a href="genieacs">GenieACS</a><a href="switch">Switch</a><a href="mikrotik">MikroTik</a><a href="pengaturan">Pengaturan</a></nav>
     <span class="replay" id="replayTag" hidden>Mode replay, data contoh</span>
   </div>
   <div class="tools">
@@ -29,6 +29,8 @@
       <h1 id="statusTitle">Memuat data…</h1>
       <p id="statusSub"></p>
       <div class="action" id="statusAction" hidden></div>
+      <div id="cuts"></div>
+      <div id="lastLoop"></div>
       <ul class="why" id="statusWhy"></ul>
     </div>
     <figure class="path" id="path" aria-label="Skema jalur loop"></figure>
@@ -76,6 +78,8 @@
 <footer><span id="foot"></span></footer>
 <div id="tip" class="tip" hidden></div>
 <script src="static/vendor/uplot.min.js"></script>
+<script src="static/common.js"></script>
+<script src="static/lan.js"></script>
 <script src="static/app.js"></script>
 </body>
 </html>

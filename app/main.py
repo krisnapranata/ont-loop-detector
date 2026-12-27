@@ -13,7 +13,7 @@ from . import replay as replay_mod
 from .config import load
 from .detector import analyze
 from .monitor import Monitor
-from .notifier import fmt_link
+from .notifier import fmt_chain, fmt_link
 from .store import Store
 
 log = logging.getLogger("main")
@@ -46,8 +46,13 @@ def _seed_demo_history(store: Store, a: dict) -> None:
             if moved:
                 c["flap_events"] = sum(m["events"] for m in moved)
             store.add_sample({**a, "counts": c, "moved": moved}, ts)
+    for n in ({"id": "demo1", "parent": "", "name": "WARUNG MELATI", "serial": "FHTT0D10A37E", "mac": "", "port": ""},
+              {"id": "demo2", "parent": "demo1", "name": "Rumah Kenanga", "serial": "", "mac": "", "port": "LAN 2"},
+              {"id": "demo3", "parent": "demo2", "name": "Pos Dahlia", "serial": "", "mac": "0c:37:47:de:5c:35", "port": "LAN 1"}):
+        store.save_chain({**n, "note": ""})
     old = store.open_incident({**a, "suspects": a["suspects"][:1]}, now - 26 * 3600)
     store.close_incident(old, now - 26 * 3600 + 38 * 60)
+    store.set_cause(old, "demo3", "WARUNG MELATI › Rumah Kenanga › Pos Dahlia", "Kabel kedua ke modem tetangga")
     store.open_incident(a, start_loop)
 
 
@@ -69,6 +74,10 @@ def _print_report(a: dict) -> None:
             print(f"{'':>31}+{r['points']:<3} {r['text']}")
         for k in s["links"]:
             print(f"{'':>31}<-> {fmt_link(k)}")
+    if a["chains"]:
+        print("\nRANTAI MODEM YANG PERLU DICEK")
+        for x in a["chains"]:
+            print("  " + fmt_chain(x))
     if a["suspect_ssids"]:
         print("\nSSID YANG MENCURIGAKAN")
         for w in a["suspect_ssids"]:

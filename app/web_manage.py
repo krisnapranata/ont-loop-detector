@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from pathlib import Path
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Request
@@ -14,6 +15,7 @@ from .config import Config
 from .manage import ManageError
 from .manage import cisco as sw
 from .manage import genieacs_ui as acs_mod
+from .manage import lan
 from .manage import mikrotik as mt
 from .monitor import Monitor
 
@@ -108,6 +110,39 @@ def register(app: FastAPI, cfg: Config, monitor: Monitor, json_only) -> None:
     @app.post("/api/acs/tasks", dependencies=mutate)
     def acs_tasks(payload: dict = Body(...)):
         return guard(lambda: {"ok": True, **acs.post_tasks(str(payload.get("id") or ""), payload.get("tasks"))})
+
+    @app.post("/api/lan/read", dependencies=mutate)
+    def lan_read(payload: dict = Body(...)):
+        dev = str(payload.get("id") or "")
+
+        def go():
+            acs_mod.check_id(dev)
+            ports = live(lambda: lan.read(acs, dev), lambda: lan.SAMPLE)
+            return {"ok": True, "ts": time.time(), "ports": ports}
+
+        return guard(go)
+
+    @app.post("/api/lan/set", dependencies=mutate)
+    def lan_set(payload: dict = Body(...)):
+        dev, port, on = str(payload.get("id") or ""), payload.get("port"), payload.get("on")
+
+        def go():
+            no_replay()
+            acs_mod.check_id(dev)
+            done = lan.switch(acs, dev, port, on)
+            if on and done:
+                monitor.store.close_cut(dev, port)
+            elif not on:
+                ont = next((o for o in monitor.acs.data or [] if o.id == dev), None)
+                monitor.store.add_cut(dev, ont.serial if ont else "", (ont.place or ont.label) if ont else dev, port,
+                                      done, monitor.incident_id)
+            log.info("LAN %s di %s -> %s (%s)", port, dev, "nyala" if on else "mati", "selesai" if done else "antre")
+            monitor.recheck()
+            what = f"LAN {port} {'dinyalakan' if on else 'dimatikan'}."
+            return {"ok": True, "done": done, "message": what if done else
+                    f"Modem belum menjawab. Perintah untuk LAN {port} tetap antre di ACS dan jalan saat modem terhubung lagi."}
+
+        return guard(go)
 
     @app.post("/api/acs/tags", dependencies=mutate)
     def acs_tags(payload: dict = Body(...)):

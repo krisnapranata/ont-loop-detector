@@ -26,7 +26,8 @@
   let hours = 3, charts = [], series = null, chartKey = "", bandList = [];
   // pilihan rincian MAC di bawah chart: null = titik tertinggi otomatis, {ts} = titik yang diklik, {range:true} = seluruh rentang
   let moveSel = null, moveTs = null, moveKey = "";
-  const open = new Set(), openInc = new Set();
+  const open = new Set();
+  let lastState = null;
   const last = {}; // tanda tangan tiap bagian, supaya hanya digambar ulang bila datanya berubah
   let firstOpenDone = false, firstList = true;
   const changed = (key, value) => {
@@ -57,40 +58,42 @@
     const earlier = lp.active ? (s.incident_suspects || []).filter((x) => x.level === "kuat" && x.id !== top?.id).slice(0, 3) : [];
     const risk = s.counts.risk;
     $("stateLine").textContent = `Dipantau langsung, terakhir ${fmtTime(s.ts)}`;
-    const view = { a: lp.active, k: lp.known, b: lp.blocked_vlans, r: lp.reasons, t: top && [top.name, top.serial, top.wifi, top.trunk, top.trunk_name, top.tr069_ip, top.reasons, top.links], c, earlier, w: s.suspect_ssids, risk };
+    const phase = lp.known === false ? "unknown" : lp.active ? "loop" : lp.clearing ? "clearing" : "ok";
+    const chains = s.chains || [];
+    lastState = s;
+    renderCuts(s);
+    const roots = chains.length ? [] : (s.chain_items || []).filter((x) => !x.parent && x.cut.id).sort((p, q) => q.caused - p.caused).slice(0, 12);
+    const view = { phase, cuts: s.cuts, roots: roots.map((x) => x.id), r: lp.reasons, t: top && [top.name, top.serial, top.wifi, top.trunk, top.trunk_name, top.tr069_ip, top.reasons, top.links], c, earlier, w: s.suspect_ssids, chains, l: s.counts.lan_reporting };
     if (changed("status", view)) {
-      el.dataset.state = lp.active ? "loop" : "ok";
-      if (lp.active) {
-        $("statusTitle").textContent = "Loop sedang terjadi";
-        const a = $("statusAction");
-        a.hidden = false;
-        a.innerHTML = (top ? culpritHtml(top, c)
-          : "Belum ada ONT yang terbukti jadi penyebab. Periksa ONT berisiko di daftar bawah, mulai dari skor tertinggi.") + ssidHtml(s.suspect_ssids || []) +
+      el.dataset.state = phase === "clearing" ? "unknown" : phase;
+      $("statusTitle").textContent = { loop: "Loop sedang terjadi", clearing: "Loop berhenti, sedang dipastikan",
+        ok: "Jaringan normal", unknown: "Status loop belum bisa dipastikan" }[phase];
+      const a = $("statusAction");
+      const chain = chainsHtml(chains, lp.active);
+      a.hidden = !(lp.active || chain);
+      a.innerHTML = !lp.active ? chain : chain + testHtml(roots) + (top ? culpritHtml(top, c)
+          : chain ? "" : "Belum ada modem yang bisa ditunjuk dari data yang ada.") +
+          `<p class="hint cp-limit">Hanya ${s.counts.lan_reporting} dari ${s.counts.total_onts} modem melaporkan perangkat di port LAN-nya, jadi penyebabnya bisa di modem lain.</p>` +
+          ssidHtml(s.suspect_ssids || []) +
           (earlier.length ? `<div class="cp-more"><h3>Sempat jadi tersangka kuat di kejadian ini</h3><ul>${earlier.map((x) =>
             `<li><b>${esc(x.name || x.label)}</b> <span class="mono">${esc(x.serial)}</span>, ${esc(oltName(x))}, skor ${x.score} pukul ${fmtTime(x.ts)}</li>`).join("")}</ul></div>` : "");
-      } else if (lp.known === false) {
-        el.dataset.state = "unknown";
-        $("statusTitle").textContent = "Status loop belum bisa dipastikan";
-        $("statusAction").hidden = true;
-      } else {
-        $("statusTitle").textContent = "Jaringan normal";
-        $("statusAction").hidden = true;
-      }
       $("statusWhy").innerHTML = lp.reasons.map((r, i) => `<li style="--i:${i}">${esc(r)}</li>`).join("");
     }
     // kalimat ini memuat durasi, jadi diperbarui tiap putaran tanpa menggambar ulang yang lain
-    if (lp.active) {
+    if (phase === "loop") {
       const where = lp.blocked_vlans.length ? `${lp.blocked_vlans.join(", ")} diblokir router` : "Belum ada VLAN yang diblokir router";
       const since = s.incident_start ? `, sejak ${fmtTime(s.incident_start)} (${fmtDur(s.ts - s.incident_start)})` : "";
       $("statusSub").textContent = where + since + ".";
-    } else if (lp.known === false) {
+    } else if (phase === "clearing") {
+      $("statusSub").textContent = `Tanda loop terakhir terlihat pukul ${fmtTime(lp.last_active || s.ts)}. Dinyatakan normal bila 2 menit tetap bersih.`;
+    } else if (phase === "unknown") {
       const bad = s.sources.filter((x) => x.name !== "genieacs").map((x) => `${x.label} ${x.enabled ? "gagal dibaca" : "belum diatur"}`);
       $("statusSub").innerHTML = `${esc(bad.join(", "))}. Tanpa keduanya aplikasi hanya bisa menandai ONT berisiko, bukan memastikan ada loop. Isi di halaman <a href="pengaturan">Pengaturan</a>.`;
     } else {
-      $("statusSub").textContent = risk
-        ? `Tidak ada loop. ${risk} ONT punya perangkat di port LAN yang bisa memicu loop berikutnya.`
-        : "Tidak ada loop dan tidak ada ONT yang berisiko.";
+      $("statusSub").textContent = "Tidak ada loop saat ini." + (lp.residual
+        ? ` ${lp.residual} perangkat masih terlihat di dua OLT, tetapi layanan tidak terganggu.` : "");
     }
+    renderLastLoop();
     const trunks = new Set();
     s.suspects.forEach((x) => x.trunk && trunks.add(x.trunk));
     s.flapping.forEach((f) => f.ports.forEach((p) => trunks.add(p)));
@@ -109,17 +112,38 @@
   const ssidHtml = (list) => !list.length ? "" : `<div class="cp-ssid"><h3>SSID yang mencurigakan</h3><ul>${list.map((w) =>
     `<li data-role="${esc(w.role)}"><span class="ssid">${esc(w.ssid)}</span><span class="ssid-role">${esc(ROLE[w.role] || w.role)}</span>
       <span class="hint">${esc(w.name)}, <span class="mono">${esc(w.serial)}</span>: ${esc(w.why)}</span></li>`).join("")}</ul></div>`;
+  const CHAIN_WHY = { two_paths: "Terlihat bolak-balik di dua OLT", other_trunk: "Muncul di OLT yang bukan jalurnya" };
+  const tested = (x) => (lastState?.cuts || []).some((c) => c.verdict === "tetap" && c.device_id === x.cut.id && c.port === x.cut.port);
+  // tanpa bukti yang menunjuk satu rantai: tawarkan modem induk terdaftar untuk diuji, bukan menuduh
+  const testHtml = (roots) => !roots.length ? "" : `<div class="cp-chain"><div class="cp-head">Modem induk yang bisa diuji</div>
+    <p>Belum ada bukti yang menunjuk satu rantai. Matikan port LAN satu per satu, lalu lihat apakah loop berhenti.</p>
+    <div class="toolbar">${roots.map((x) => UI.lan.button(x.cut.id, x.name, 0, x.name)).join("")}</div></div>`;
+  const VERDICT = { berhenti: "Loop berhenti setelah port ini dimatikan. Cek kabel dan modem di belakangnya sebelum dinyalakan lagi.",
+    bersamaan: "Loop berhenti, tetapi beberapa port dimatikan bersamaan. Nyalakan satu per satu untuk memastikan.",
+    tetap: "Loop tetap ada, jadi bukan port ini. Nyalakan lagi supaya pelanggannya tidak putus." };
+  function renderCuts(s) {
+    const off = s.cuts.filter((c) => !c.on_ts);
+    if (!changed("cuts", [off, s.loop.active, s.loop.clearing])) return;
+    $("cuts").innerHTML = !off.length ? "" : `<div class="last-loop cuts"><b>Port LAN yang sedang dimatikan</b><ul>${off.map((c) => `<li><div><b>${esc(c.name)}, LAN ${c.port}</b>
+        <div class="hint">Sejak ${fmtDay(c.ts)}. ${!c.done ? "Modem belum menjawab, perintah masih antre di ACS." : VERDICT[c.verdict] || (s.loop.active || s.loop.clearing ? "Hasilnya sedang diperiksa, paling lama 7 menit." : "")}</div></div>
+        <button type="button" class="btn small" data-lan-on="${esc(c.device_id)}" data-name="${esc(c.name)}" data-want="${c.port}">Nyalakan lagi</button></li>`).join("")}</ul></div>`;
+  }
+  const chainsHtml = (list, active) => !list.length ? "" : `<div class="cp-chain"><div class="cp-head">${active ? "Cek rantai modem ini dulu" : "Rantai modem yang perlu dirapikan"}</div><ul>${list.slice(0, 4).map((x) =>
+    `<li><div class="chain-path">${x.path.map((p) => `<span>${x.cut.id && p === x.cut.name ? `<a href="genieacs#device/${encodeURIComponent(x.cut.id)}">${esc(p)}</a>` : esc(p)}</span>`).join("")}</div>
+      <p>${esc(CHAIN_WHY[x.issue] || "")}${x.caused ? `${x.issue ? ". " : ""}Pernah jadi penyebab ${x.caused} kali` : ""}.${x.cable ? ` ${active ? "Cabut" : "Cek"} kabel <b>${esc(x.cable)}</b>.` : ""}</p>
+      ${tested(x) ? '<p class="hint">Port ini sudah diuji: loop tetap ada setelah dimatikan.</p>' : ""}
+      ${x.cut.id ? UI.lan.button(x.cut.id, x.cut.name, x.cut.port, `Buka port LAN ${x.cut.name}`) : ""}</li>`).join("")}</ul></div>`;
   function culpritHtml(x, c) {
     const rows = [["Modem", `<span class="mono">${esc(x.serial)}</span> ${esc(x.model)}`], ["OLT", esc(oltName(x))],
       ["PPPoE", esc(x.pppoe)], ["IP TR069", esc(x.tr069_ip)]].filter((r) => r[1]);
-    return `<div class="cp-head">${c.sure ? "Datangi modem ini dulu" : "Dugaan sementara, buktinya belum cukup"}</div>
+    return `<div class="cp-head">${c.sure ? "Bukti terkuat ada di modem ini" : "Dugaan sementara, buktinya belum cukup"}</div>
       <div class="cp-name">${esc(x.name)}</div>
       <dl class="cp-facts">${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("")}</dl>
       <p class="cp-do">Cabut semua kabel di port LAN modem ini, lalu tunggu 3–4 menit. Kalau jumlah MAC berpindah turun ke 0, penyebabnya ada di kabel itu.</p>
       ${x.links.length ? `<div class="cp-more"><h3>Modem lain yang terkait</h3><ul>${linksHtml(x.links.slice(0, 3))}</ul></div>` : ""}
       ${c.devices.length ? `<div class="cp-more"><h3>Cocokkan stiker MAC di lokasi</h3><ul>${c.devices.slice(0, 4).map((d) =>
         `<li><span class="mono">${esc(d.mac)}</span> ${esc(d.kind)}</li>`).join("")}</ul></div>` : ""}
-      <a class="cp-link" href="genieacs#device/${encodeURIComponent(x.id)}">Buka modem ini di GenieACS</a>`;
+      <a class="cp-link" href="genieacs#device/${encodeURIComponent(x.id)}">Buka modem ini di GenieACS</a> ${UI.lan.button(x.id, x.name || x.label, 0)}`;
   }
 
   // titik kecil yang berjalan di sepanjang garis (paket data)
@@ -343,25 +367,79 @@
         return `<li title="${esc(txt)}"><span class="dot ${cls}"></span>${esc(x.label)}${x.enabled && x.ok === false ? " (gagal)" : !x.enabled ? " (belum diatur)" : ""}</li>`;
       }).join("");
     $("replayTag").hidden = !s.replay;
-    $("foot").textContent = `Diperbarui ${fmtTime(s.ts)}, otomatis tiap ${s.interval} detik. Notifikasi Telegram ${s.telegram ? "aktif" : "belum diatur"}. Versi ${s.version}.`;
+    $("foot").textContent = `Diperbarui ${fmtTime(s.ts)}, perangkat dibaca tiap ${s.interval} detik. Notifikasi Telegram ${s.telegram ? "aktif" : "belum diatur"}. Versi ${s.version}.`;
   }
+  const inc = { list: [] };
+  const who = (i) => i.cause ? `Penyebab: <b>${esc(i.cause.label || i.cause.note)}</b>`
+    : i.suspects[0] ? `Tersangka: <b>${esc(i.suspects[0].name || i.suspects[0].label)}</b>, belum dipastikan` : "Penyebab belum diketahui";
+  const span = (i) => i.end_ts ? `${fmtDay(i.start_ts)}, selama ${fmtDur(i.end_ts - i.start_ts)}` : `${fmtDay(i.start_ts)}, ${lastState?.loop.active ? "masih berlangsung" : "sedang dipastikan"}`;
   async function renderIncidents() {
-    const list = await (await api("incidents")).json();
-    if (!changed("incidents", list)) return;
-    $("incidents").innerHTML = list.length
-      ? list.map((i) => {
-          const t = i.suspects[0];
-          const nm = (q) => (q.name && q.name !== q.serial ? `<b>${esc(q.name)}</b> ` : "") + `<span class="mono">${esc(q.serial)}</span>`;
-          const more = i.suspects.length > 1
-            ? `<details data-inc="${i.id}"${openInc.has(i.id) ? " open" : ""}><summary>Lihat ${i.suspects.length} tersangka</summary><ul class="links">${i.suspects.map((q) =>
-                `<li>${nm(q)}, skor ${q.score}, ${esc(oltName(q))}${q.wifi?.length ? `<br>SSID: ${esc(q.wifi.join(", "))}` : ""}${q.reasons?.length ? `<br><span class="hint">${esc(q.reasons.join("; "))}</span>` : ""}</li>`).join("")}</ul></details>` : "";
-          return `<div class="inc"><div class="when">${i.end_ts ? "" : '<span class="live"></span>'}${esc(fmtDay(i.start_ts))}, ${i.end_ts ? "selama " + fmtDur(i.end_ts - i.start_ts) : "masih berlangsung"}</div>` +
-            `<div class="meta">${i.blocked_vlans.length ? esc(i.blocked_vlans.join(", ")) + " diblokir. " : ""}${t ? `Tersangka: ${nm(t)} (skor ${t.score})` : "Tersangka tidak ditemukan"}</div>${more}</div>`;
-        }).join("")
+    inc.list = await (await api("incidents")).json();
+    renderLastLoop();
+    if (!changed("incidents", [inc.list, lastState?.loop.active])) return;
+    $("incidents").innerHTML = inc.list.length
+      ? inc.list.map((i) => `<div class="inc"><div class="when">${i.end_ts ? "" : '<span class="live"></span>'}${esc(span(i))}</div>
+          <div class="meta">${i.blocked_vlans.length ? esc(i.blocked_vlans.join(", ")) + " diblokir. " : ""}${who(i)}</div>
+          <button type="button" class="btn small" data-inc="${i.id}">Lihat detail</button></div>`).join("")
       : '<p class="empty">Belum ada kejadian loop yang tercatat.</p>';
-    $("incidents").querySelectorAll("details").forEach((d) => d.addEventListener("toggle", () =>
-      d.open ? openInc.add(+d.dataset.inc) : openInc.delete(+d.dataset.inc)));
   }
+  // catatan kejadian terakhir di kotak status, hanya saat jaringan sedang tidak loop
+  function renderLastLoop() {
+    const i = inc.list.find((x) => x.end_ts), show = lastState && !lastState.loop.active && i;
+    if (!changed("lastLoop", show ? i : null)) return;
+    $("lastLoop").innerHTML = show ? `<div class="last-loop"><div><div class="hint">Loop terakhir</div>
+      <div class="when">${esc(span(i))}</div><div>${who(i)}</div></div>
+      <button type="button" class="btn" data-inc="${i.id}">Lihat detail</button></div>` : "";
+  }
+  async function openIncident(id) {
+    let i;
+    try { i = await UI.call(`incidents/${id}`); } catch (e) { return UI.toast(e.message, false); }
+    const facts = [["Mulai", fmtDay(i.start_ts)], ["Berhenti", i.end_ts ? fmtDay(i.end_ts) : "Belum"],
+      ["Lama", fmtDur((i.end_ts || Date.now() / 1000) - i.start_ts)], ["VLAN diblokir", i.blocked_vlans.join(", ") || "Tidak ada"],
+      ["User hotspot", i.hotspot_max == null ? "Tidak tercatat" : `terendah ${i.hotspot_min}, tertinggi ${i.hotspot_max}`],
+      ["MAC yang berpindah", i.has_samples ? i.mac_total : "Tidak tercatat"]];
+    const d = document.createElement("dialog");
+    d.className = "ask wide";
+    d.innerHTML = `<h2>Kejadian loop ${esc(fmtDay(i.start_ts))}</h2>
+      <dl class="cp-facts">${facts.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl>
+      <h3>Penyebab sebenarnya</h3>
+      ${i.cause ? `<p>${i.cause.label ? `<b>${esc(i.cause.label)}</b><br>` : ""}${esc(i.cause.note)}</p>` : "<p>Belum dicatat. Isi setelah teknisi menemukannya, supaya lokasi itu dicek lebih dulu bila loop terulang.</p>"}
+      <button type="button" class="btn" data-cause>${i.cause ? "Ubah penyebab" : "Catat penyebab"}</button>
+      ${i.cuts.length ? `<h3>Port LAN yang diuji</h3><ul class="links">${i.cuts.map((c) => `<li><b>${esc(c.name)}, LAN ${c.port}</b>, dimatikan ${fmtTime(c.ts)}${c.on_ts ? `, dinyalakan ${fmtTime(c.on_ts)}` : ", masih mati"}<br><span class="hint">${
+        { berhenti: "Loop berhenti sesudahnya", bersamaan: "Loop berhenti, tetapi beberapa port dimatikan bersamaan", tetap: "Loop tetap ada" }[c.verdict] || "Hasil belum bisa dinilai"}</span></li>`).join("")}</ul>` : ""}
+      <h3>Tersangka menurut aplikasi</h3>
+      ${i.suspects.length ? `<ul class="links">${i.suspects.map((q) => `<li><b>${esc(q.name || q.label)}</b> <span class="mono">${esc(q.serial)}</span>, skor ${q.score}, ${esc(oltName(q))}
+        ${q.wifi?.length ? `<br>SSID: ${esc(q.wifi.join(", "))}` : ""}${q.reasons?.length ? `<br><span class="hint">${esc(q.reasons.join("; "))}</span>` : ""}</li>`).join("")}</ul>` : "<p>Tidak ada.</p>"}
+      <h3>MAC yang berpindah port</h3>
+      ${i.macs.length ? `<div class="xscroll"><table><thead><tr><th>MAC</th><th>Antara port</th><th>Jenis / ONT</th><th>Terlihat</th></tr></thead><tbody>${i.macs.map((m) =>
+        `<tr><td class="mono">${esc(m.mac)}</td><td class="nowrap">${esc(m.ports.join(" dan "))}</td><td>${esc(m.onts.length ? "host ONT " + m.onts.join(", ") : m.kind)}</td><td class="nowrap">${fmtTime(m.first)}–${fmtTime(m.last)}</td></tr>`).join("")}</tbody></table></div>`
+        : "<p>Rinciannya tidak tersimpan. Data MAC hanya disimpan 14 hari.</p>"}
+      <div class="ask-actions"><button type="button" class="btn primary" data-x>Tutup</button></div>`;
+    document.body.appendChild(d);
+    d.onclose = () => d.remove();
+    d.querySelector("[data-x]").onclick = () => d.close();
+    d.querySelector("[data-cause]").onclick = () => { d.close(); editCause(i); };
+    d.showModal();
+  }
+  async function editCause(i) {
+    let nodes;
+    try { nodes = (await UI.call("chains")).nodes; } catch (e) { return UI.toast(e.message, false); }
+    nodes.sort((a, b) => a.label.localeCompare(b.label));
+    const ok = await UI.form({
+      title: "Penyebab sebenarnya",
+      text: nodes.length ? "Pilih modem tempat kabel dicabut sampai loop berhenti." : "Daftar rantai masih kosong. Tulis di catatan dulu, atau isi daftarnya di menu Rantai.",
+      body: `<label>Modem<select name="node_id"><option value="">Tidak ada di daftar</option>${nodes.map((n) =>
+          `<option value="${esc(n.id)}"${n.id === i.cause?.node_id ? " selected" : ""}>${esc(n.label)}</option>`).join("")}</select></label>
+        <label>Catatan<input name="note" maxlength="300" value="${esc(i.cause?.note)}" autocomplete="off"></label>`,
+      submit: (f) => UI.call(`incidents/${i.id}/cause`, UI.json("PUT", Object.fromEntries(new FormData(f)))),
+    });
+    if (ok) { UI.toast("Penyebab dicatat."); await renderIncidents(); }
+    openIncident(i.id);
+  }
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-inc]");
+    if (b) openIncident(b.dataset.inc);
+  });
 
   // ------------------------------------------------------------------ chart
   function bands(d) {
@@ -601,6 +679,7 @@
       $("statusTitle").textContent = "Aplikasi tidak bisa dihubungi";
       $("statusSub").textContent = "Periksa apakah service ont-loop-detector masih berjalan, lalu muat ulang halaman.";
       $("statusAction").hidden = true;
+      $("statusWhy").innerHTML = "";
     }
   }
   $("btnRefresh").onclick = async () => {
@@ -613,6 +692,7 @@
     }, 4000);
   };
   loadState().then(loadSeries);
-  setInterval(loadState, 15000);
+  setInterval(loadState, 5000);
+  document.addEventListener("lan-changed", () => loadState());
   setInterval(loadSeries, 60000);
 })();

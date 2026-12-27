@@ -9,7 +9,7 @@ from fastapi import Body, Depends, FastAPI, HTTPException, Request, status
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
-from . import __version__, settings, web_manage
+from . import __version__, settings, web_chains, web_manage
 from .config import Config
 from .monitor import Monitor
 
@@ -48,7 +48,9 @@ def create_app(cfg: Config, monitor: Monitor, password: str) -> FastAPI:
             return JSONResponse({"ready": False}, status_code=200)
         s["ready"] = True
         s["version"] = __version__
-        s["interval"] = cfg.fast_interval_sec
+        s["cuts"] = monitor.store.cuts(monitor.incident_id, still_off=True)
+        s["interval"] = (min(cfg.fast_interval_sec, cfg.fast_interval_loop_sec) if s["loop"]["active"] or s["loop"]["clearing"]
+                         else cfg.fast_interval_sec)
         s["thresholds"] = {"strong": cfg.score_strong, "risk": cfg.score_risk}
         return s
 
@@ -110,6 +112,11 @@ def create_app(cfg: Config, monitor: Monitor, password: str) -> FastAPI:
         monitor.request_refresh()
         return {"ok": True}
 
+    @app.get("/rantai")
+    def chains_page():
+        return FileResponse(STATIC / "chains.html", headers={"Cache-Control": "no-cache"})
+
+    web_chains.register(app, monitor, _json_only)
     web_manage.register(app, cfg, monitor, _json_only)
 
     return app

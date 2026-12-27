@@ -54,13 +54,20 @@ Data flows one way: **collectors → detector → monitor → store / web**.
   `counts.flap_events` (including single roams); the store keeps it per check in the `moves` table so
   `/api/moves?start=&end=` can show which MACs make up a chart point (panel under the dashboard charts).
 - `app/monitor.py::Monitor` owns one background thread. Each tick refreshes sources, calls `analyze`,
-  tracks incident open/close (a loop only ends after `CLEAR_TICKS` clean ticks, because router
-  loop-protect re-enables the VLAN briefly every few minutes), fires notifications, and stores a sample.
+  tracks incident open/close (an incident only closes after `CLEAR_SEC` without loop signs, because router
+  loop-protect re-enables the VLAN briefly every few minutes; its end time is the last sign of a loop, and
+  an unreadable source never counts as clean). `loop.clearing` marks that waiting period: the dashboard must
+  stop saying "loop" as soon as `loop.active` is false. Checks run every `fast_interval_loop_sec` until the
+  incident closes. It also fires notifications, and stores a sample.
   Dashboard endpoints never touch devices; they read `monitor.snapshot()` / `monitor.store`.
   The scheduler lives inside the web process, so run **one process only** (no `uvicorn --workers`).
 - `app/web.py::create_app(cfg, monitor, password)` builds the FastAPI app. Basic auth is applied
   globally via `dependencies=[Depends(auth)]`, so new routes are protected automatically. Mutating
   routes also depend on `_json_only` (rejects non-JSON bodies as CSRF protection).
+- `app/chains.py` (pure) + `app/web_chains.py`: the operator's registry of modem chains (OLT → induk → LAN
+  port → turunan → …), page `/rantai`, tables `chains` and `causes` (field-confirmed cause per incident).
+  Downstream modems are usually absent from ACS, so this cannot be discovered. Real entries live only in the
+  database, never in the repo.
 - `app/manage/{genieacs_ui,cisco,mikrotik}.py` + `app/web_manage.py` are the **device management** layer
   behind the GenieACS / Switch / MikroTik menus, and the only code allowed to change a device.
   Unlike the dashboard endpoints, these routes talk to devices on request. User-facing failures are
@@ -110,8 +117,19 @@ Rules that are easy to break:
 - A MAC counts as flapping only with ≥ `flap_min_events` events inside `flap_window_sec`; a single
   move is treated as ordinary Wi-Fi roaming.
 - Level `kuat` (strong suspect) requires score ≥ threshold **and** proof: a `flap_lan` reason (a device on
-  the ONT's LAN port is actually flapping) or, during a loop, ≥ 2 Wi-Fi clients of ONTs on another trunk
-  arriving through this ONT's LAN port. Without proof the cap is `berisiko`, whatever the score.
+  the ONT's LAN port is actually flapping) during an active loop. Hotspot clients or other ONTs' Wi-Fi clients
+  on a LAN port are not proof: downstream modems legitimately look like that. Without proof the cap is `berisiko`, whatever the score.
+- `loop.active` means *right now*: a VLAN blocked by loop-protect, the router's own MAC coming back within
+  `RECENT_SEC`, ≥ `loop_min_moving_macs` distinct MACs moving within `RECENT_SEC`, or a broadcast storm on an
+  OLT trunk. A few MACs still flapping without those is `loop.residual`, shown as normal with a note.
+- `chains` (which registered path to check, tip first) flags a child modem whose MAC flaps or shows up on a
+  trunk other than its induk's. Sticker MACs match within ±`MAC_SPREAD`. Most ONTs do not report LAN hosts
+  (`counts.lan_reporting`), so never word a suspect as certain.
+- `app/manage/lan.py` turns one LAN port of an ONT off/on through ACS (only on the operator's click) and re-reads
+  it to verify. Each cut is stored in `cuts`; `Monitor._judge_cuts` gives the verdict after `CUT_WAIT_SEC`
+  (loop-protect holds the VLAN for 5 minutes even after the cable is out): `berhenti` (sole port cut, loop
+  stopped; also recorded as the cause), `bersamaan` (several at once, inconclusive) or `tetap` (still looping).
+  This test is the only thing allowed to be worded as proof of a cause.
 - `links` ties an ONT to others through shared MACs (`lan` = same device on both LAN ports, `wifi` = the
   other ONT's Wi-Fi client seen on this LAN port). Records more than `SAME_TIME_SEC` apart are ignored
   (roaming). A `wifi` link says where the phone is, not that the cable ends there: never word it as proof
@@ -141,7 +159,7 @@ in `static/vendor/` so the dashboard works on an offline management network. Kee
   factory reset and OLT trunk shutdown).
 - All device/customer-derived strings (hostnames, serials) must go through `esc()` before entering HTML.
 - `app.js` re-renders a section only when its data signature changes (`changed(key, value)`) and updates
-  charts in place with `setData`; this prevents flicker and keeps expanded rows open across the 15 s
+  charts in place with `setData`; this prevents flicker and keeps expanded rows open across the 5 s
   poll. Preserve that when adding sections.
 - API calls go through `api()` (base URL without credentials) rather than bare relative `fetch`.
 - Animations must respect `prefers-reduced-motion` (CSS media query plus the `calm` flag in JS for

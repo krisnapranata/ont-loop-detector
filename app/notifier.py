@@ -62,8 +62,19 @@ def fmt_link(k: dict) -> str:
     return f"{k['name']} ({k['serial']}, {k['trunk'] or 'trunk ?'}): {how}"
 
 
+CHAIN_WHY = {"two_paths": "terlihat bolak-balik di dua OLT", "other_trunk": "muncul di OLT yang bukan jalurnya",
+             "": "pernah jadi penyebab"}
+
+
+def fmt_chain(x: dict) -> str:
+    cut = f" Cabut kabel {x['cable']}." if x["cable"] else ""
+    return f"{' › '.join(x['path'])}: {CHAIN_WHY[x['issue']]}.{cut}"
+
+
 def msg_loop_start(a: dict) -> str:
     lines = ["🔴 LOOP TERDETEKSI", *("- " + r for r in a["loop"]["reasons"]), ""]
+    if a.get("chains"):
+        lines += ["Rantai modem yang perlu dicek dulu:", *(f"🔗 {fmt_chain(x)}" for x in a["chains"][:4]), ""]
     strong = [s for s in a["suspects"] if s["level"] == "kuat"]
     if strong:
         lines += ["ONT tersangka kuat:", *(fmt_suspect(s) for s in strong[:3])]

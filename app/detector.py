@@ -8,6 +8,7 @@ import time
 from collections import defaultdict
 from datetime import datetime
 
+from . import chains as ch
 from .collectors.cisco import SwitchData
 from .collectors.genieacs import Ont
 from .collectors.mikrotik import RouterData
@@ -19,6 +20,7 @@ LEVEL_STRONG, LEVEL_RISK, LEVEL_NORMAL = "kuat", "berisiko", "normal"
 
 # HP yang pindah tempat sempat tercatat di dua ONT. Dua catatan hanya dianggap bersamaan bila waktunya berdekatan.
 SAME_TIME_SEC = 15 * 60
+RECENT_SEC = 60  # tanda "loop sedang terjadi" harus sebaru ini; yang lebih lama hanya sisa kejadian
 # alasan yang menunjukkan ONT ikut dalam loop yang sedang terjadi (bukan sekadar punya AP di port LAN)
 _INVOLVED = {"flap_lan", "flap_wifi", "foreign_wifi", "cross_trunk", "multi_ont"}
 
@@ -116,6 +118,8 @@ def analyze(
     switch: SwitchData | None,
     router: RouterData | None,
     now: float | None = None,
+    nodes: list[dict] | None = None,
+    causes: dict[str, int] | None = None,
 ) -> dict:
     onts = onts or []
     now = now or time.time()
@@ -125,11 +129,14 @@ def analyze(
     events: dict[str, int] = defaultdict(int)
     ports: dict[str, set[str]] = defaultdict(set)
     flap_events_total = 0
+    recent: set[str] = set()
     for ev in switch.flaps if switch else []:
         if ev.age_sec > cfg.flap_window_sec:
             continue
         flap_events_total += 1
         events[ev.mac] += 1
+        if ev.age_sec <= RECENT_SEC:
+            recent.add(ev.mac)
         ports[ev.mac].update((ev.port_a, ev.port_b))
     router_macs = {v.mac for v in (router.vlans if router else []) if v.mac}
     router_mac_flapping = sorted(m for m in events if m in router_macs)
@@ -140,11 +147,18 @@ def analyze(
     loop_reasons = []
     if blocked:
         loop_reasons.append("Loop-protect router memblokir: " + ", ".join(blocked))
-    if router_mac_flapping:
+    if recent & router_macs:
         loop_reasons.append("MAC router sendiri kembali lewat trunk OLT (frame berputar)")
-    if len(flapping) >= cfg.loop_min_flapping_macs:
-        loop_reasons.append(f"{len(flapping)} MAC terus berpindah antar-port di switch")
+    if len(recent) >= cfg.loop_min_moving_macs:
+        loop_reasons.append(f"{len(recent)} perangkat berpindah antar-port di switch dalam satu menit terakhir")
+    for port, pps in sorted((switch.bcast_pps if switch else {}).items()):
+        if pps >= cfg.storm_pps:
+            loop_reasons.append(f"Badai broadcast dari {port}: {pps:.0f} paket per detik")
     loop_active = bool(loop_reasons)
+    # beberapa MAC bolak-balik tanpa blokir, badai, atau perpindahan massal: layanan jalan, jangan disebut loop
+    residual = len(flapping) if not loop_active and len(flapping) >= cfg.loop_min_flapping_macs else 0
+    if loop_active and len(flapping) >= cfg.loop_min_flapping_macs:
+        loop_reasons.append(f"{len(flapping)} MAC terus berpindah antar-port di switch")
 
     # ---------------------------------------------------------- per ONT
     hotspot_table = switch.mac_ports.get(cfg.hotspot_vlan, {}) if switch else {}
@@ -158,6 +172,7 @@ def analyze(
                 if m:
                     vendor_by_oui.setdefault(oui(m), o.vendor)
 
+    parents = ch.parent_serials(nodes or [])
     trunk_by_id = {o.id: _trunk_of(o, cfg, switch, router) for o in onts}
     lan_at: dict[str, dict[str, str]] = defaultdict(dict)  # mac -> {ont: waktu terlihat di port LAN}
     wifi_at: dict[str, dict[str, str]] = defaultdict(dict)  # mac -> {ont: waktu tersambung ke Wi-Fi}
@@ -213,7 +228,8 @@ def analyze(
             )
             for h in flap_wifi:
                 flag(h.mac, "flap")
-        if eth_hot:
+        # modem induk memang memberi hotspot lewat port LAN-nya; itu bukan tanda bahaya
+        if eth_hot and o.serial.upper() not in parents:
             score += 30
             reasons.append(
                 {
@@ -258,16 +274,12 @@ def analyze(
                 flag(h.mac, "multi")
         links = _links(o, lan_at, wifi_at, flapping)
         foreign = {m for k in links if k["kind"] == "wifi" for m in k["macs"]}
-        foreign_far = {m for k in links if k["kind"] == "wifi" and trunk and trunk_by_id[k["id"]] not in ("", trunk)
-                       for m in k["macs"]}
-        bridged = loop_active and len(foreign_far) >= 2  # satu saja bisa HP yang sedang pindah tempat
         if foreign:
-            pts = 40 if bridged else 20
-            score += pts
+            score += 20
             reasons.append(
                 {
                     "code": "foreign_wifi",
-                    "points": pts,
+                    "points": 20,
                     "text": f"{len(foreign)} klien Wi-Fi milik ONT lain masuk lewat kabel LAN ONT ini",
                 }
             )
@@ -285,10 +297,9 @@ def analyze(
         if not score:
             continue
         score = min(100, score)
-        # "kuat" hanya bila ada bukti loop sedang terjadi lewat ONT ini: perangkat di port LAN-nya flapping, atau
-        # saat loop minimal dua klien Wi-Fi dari trunk OLT lain masuk lewat kabel LAN-nya .
-        # Tanpa itu paling tinggi "berisiko", berapa pun skornya.
-        has_proof = any(r["code"] == "flap_lan" for r in reasons) or bridged
+        # "kuat" hanya bila loop sedang terjadi dan ada bukti lewat ONT ini (perangkat di port LAN-nya flapping).
+        # Klien ONT lain di port LAN bukan bukti: modem turunan yang sah juga begitu. Tanpa bukti paling tinggi "berisiko", berapa pun skornya.
+        has_proof = loop_active and any(r["code"] == "flap_lan" for r in reasons)
         if score >= cfg.score_strong and has_proof:
             level = LEVEL_STRONG
         elif score >= cfg.score_risk:
@@ -352,6 +363,9 @@ def analyze(
         for m, n in sorted(events.items(), key=lambda kv: (-kv[1], kv[0]))
     ]
 
+    items = ch.evaluate(nodes or [], {o.serial.upper(): trunk_by_id[o.id] for o in onts}, hotspot_table, trunks,
+                        events, set(flapping), causes or {},
+                        {o.serial.upper(): o.id for o in onts})
     culprit = _culprit(suspects, flap_list) if loop_active else None
     strong = sum(1 for s in suspects if s["level"] == LEVEL_STRONG)
     risk = sum(1 for s in suspects if s["level"] == LEVEL_RISK)
@@ -359,6 +373,7 @@ def analyze(
         "ts": int(now),
         "loop": {
             "active": loop_active,
+            "residual": residual,
             "reasons": loop_reasons,
             "blocked_vlans": blocked,
             "router_mac_flapping": bool(router_mac_flapping),
@@ -370,10 +385,13 @@ def analyze(
             "flap_events": flap_events_total,
             "hotspot_active": router.hotspot_active if router else None,
             "total_onts": len(onts),
+            "lan_reporting": sum(1 for o in onts if any(h.iface.lower().startswith("eth") for h in o.hosts)),
             "no_host_data": sum(1 for o in onts if not o.has_host_data),
         },
         "suspects": suspects,
         "culprit": culprit,
+        "chains": ch.suspicious(items, loop_active),
+        "chain_items": items,
         "suspect_ssids": _suspect_ssids(suspects, flap_list, culprit) if loop_active else [],
         "flapping": flap_list,
         "moved": moved,
