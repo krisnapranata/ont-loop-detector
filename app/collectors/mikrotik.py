@@ -36,6 +36,7 @@ class RouterData:
     loop_logs: list[LoopLog] = field(default_factory=list)
     arp: dict[str, str] = field(default_factory=dict)  # ip -> mac
     hotspot_active: int | None = None
+    ppp_notes: dict[str, str] = field(default_factory=dict)  # username PPPoE -> komentar (biasanya nama/lokasi)
 
 
 # ---------------------------------------------------------------- parser
@@ -110,6 +111,14 @@ def parse_arp(text: str) -> dict[str, str]:
     return out
 
 
+_PPP = re.compile(r'^\s*\d+\s+(?:[A-Z]+\s+)?;;;\s*(.+?)\s*\n\s*name="((?:[^"\\]|\\.)*)"', re.M)
+
+
+def parse_ppp_notes(text: str) -> dict[str, str]:
+    """Komentar pelanggan dari `/ppp active print detail`."""
+    return {name: note for note, name in _PPP.findall((text or "").replace("\r", ""))}
+
+
 def parse_count(text: str) -> int | None:
     m = re.search(r"^\s*(\d+)\s*$", text or "", re.M)
     return int(m.group(1)) if m else None
@@ -150,6 +159,7 @@ def fetch(cfg: Config, timeout: float = 15.0) -> RouterData:
                 run(f'/ip arp print detail without-paging where interface="{cfg.tr069_interface}"')
             ),
             hotspot_active=parse_count(run("/ip hotspot active print count-only")),
+            ppp_notes=parse_ppp_notes(run("/ppp active print detail without-paging")),
         )
     finally:
         c.close()

@@ -67,6 +67,7 @@ class Config:
     # Jadwal
     fast_interval_sec: int = 30
     acs_interval_sec: int = 300
+    acs_interval_loop_sec: int = 60  # selama loop, data ACS dibaca lebih sering supaya penyebabnya cepat ketemu
     retention_days: int = 14
     # Telegram
     telegram_bot_token: str = ""

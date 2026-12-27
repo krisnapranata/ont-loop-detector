@@ -13,6 +13,7 @@ from . import replay as replay_mod
 from .config import load
 from .detector import analyze
 from .monitor import Monitor
+from .notifier import fmt_link
 from .store import Store
 
 log = logging.getLogger("main")
@@ -63,9 +64,15 @@ def _print_report(a: dict) -> None:
     for s in a["suspects"]:
         if s["level"] == "normal":
             continue
-        print(f"{s['score']:>4}  {s['level']:<9} {s['serial']:<14} {s['trunk']:<9} {s['tr069_ip']:<15} {s['label']}")
+        print(f"{s['score']:>4}  {s['level']:<9} {s['serial']:<14} {s['trunk']:<9} {s['tr069_ip']:<15} {s['name']}")
         for r in s["reasons"]:
             print(f"{'':>31}+{r['points']:<3} {r['text']}")
+        for k in s["links"]:
+            print(f"{'':>31}<-> {fmt_link(k)}")
+    if a["suspect_ssids"]:
+        print("\nSSID YANG MENCURIGAKAN")
+        for w in a["suspect_ssids"]:
+            print(f"  {w['ssid']:<32} {w['role']:<10} {w['serial']:<14} {w['why']}")
     for s in a.get("sources", []):
         if s["enabled"] and s["ok"] is False:
             print(f"\nPERINGATAN: sumber {s['label']} gagal dibaca: {s['error']}")

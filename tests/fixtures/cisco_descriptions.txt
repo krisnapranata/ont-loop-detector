@@ -1,0 +1,5 @@
+Interface                      Status         Protocol Description
+Gi1/0/46                       down           down     
+Gi1/0/47                       up             up       Ke OLT 2 Contoh
+Gi1/0/48                       up             up       
+Vl1                            admin down     down     Tidak dipakai

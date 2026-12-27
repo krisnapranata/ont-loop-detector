@@ -21,12 +21,12 @@
     normal: '<svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="4" fill="none" stroke="currentColor" stroke-width="2"/></svg>',
   };
   const LEVEL = { kuat: "Tersangka kuat", berisiko: "Berisiko", normal: "Pantau" };
-  const FLAG = { flap: "berpindah port", hotspot_lan: "hotspot lewat LAN", cross: "terlihat di trunk lain", multi: "ada di ONT lain" };
+  const FLAG = { flap: "berpindah port", hotspot_lan: "hotspot lewat LAN", cross: "terlihat di trunk lain", multi: "ada di ONT lain", foreign: "klien Wi-Fi ONT lain" };
 
   let hours = 3, charts = [], series = null, chartKey = "", bandList = [];
   // pilihan rincian MAC di bawah chart: null = titik tertinggi otomatis, {ts} = titik yang diklik, {range:true} = seluruh rentang
   let moveSel = null, moveTs = null, moveKey = "";
-  const open = new Set();
+  const open = new Set(), openInc = new Set();
   const last = {}; // tanda tangan tiap bagian, supaya hanya digambar ulang bila datanya berubah
   let firstOpenDone = false, firstList = true;
   const changed = (key, value) => {
@@ -52,19 +52,22 @@
 
   // ------------------------------------------------------------------ status + skema
   function renderStatus(s) {
-    const el = $("status"), lp = s.loop, top = s.suspects.find((x) => x.level === "kuat");
+    const el = $("status"), lp = s.loop, c = s.culprit;
+    const top = s.suspects.find((x) => x.id === c?.id);
+    const earlier = lp.active ? (s.incident_suspects || []).filter((x) => x.level === "kuat" && x.id !== top?.id).slice(0, 3) : [];
     const risk = s.counts.risk;
     $("stateLine").textContent = `Dipantau langsung, terakhir ${fmtTime(s.ts)}`;
-    const view = { a: lp.active, k: lp.known, b: lp.blocked_vlans, r: lp.reasons, t: top?.serial, tk: top?.trunk, risk };
+    const view = { a: lp.active, k: lp.known, b: lp.blocked_vlans, r: lp.reasons, t: top && [top.name, top.serial, top.wifi, top.trunk, top.trunk_name, top.tr069_ip, top.reasons, top.links], c, earlier, w: s.suspect_ssids, risk };
     if (changed("status", view)) {
       el.dataset.state = lp.active ? "loop" : "ok";
       if (lp.active) {
         $("statusTitle").textContent = "Loop sedang terjadi";
         const a = $("statusAction");
         a.hidden = false;
-        a.innerHTML = top
-          ? `Periksa dulu ONT <b>${esc(top.serial)}</b>${top.trunk ? " di trunk " + esc(top.trunk) : ""}. Cabut perangkat yang tercolok di port LAN-nya.`
-          : "Belum ada ONT yang terbukti jadi penyebab. Periksa ONT berisiko di daftar bawah, mulai dari skor tertinggi.";
+        a.innerHTML = (top ? culpritHtml(top, c)
+          : "Belum ada ONT yang terbukti jadi penyebab. Periksa ONT berisiko di daftar bawah, mulai dari skor tertinggi.") + ssidHtml(s.suspect_ssids || []) +
+          (earlier.length ? `<div class="cp-more"><h3>Sempat jadi tersangka kuat di kejadian ini</h3><ul>${earlier.map((x) =>
+            `<li><b>${esc(x.name || x.label)}</b> <span class="mono">${esc(x.serial)}</span>, ${esc(oltName(x))}, skor ${x.score} pukul ${fmtTime(x.ts)}</li>`).join("")}</ul></div>` : "");
       } else if (lp.known === false) {
         el.dataset.state = "unknown";
         $("statusTitle").textContent = "Status loop belum bisa dipastikan";
@@ -91,8 +94,32 @@
     const trunks = new Set();
     s.suspects.forEach((x) => x.trunk && trunks.add(x.trunk));
     s.flapping.forEach((f) => f.ports.forEach((p) => trunks.add(p)));
-    const pv = { list: [...trunks].sort().slice(0, 3), a: lp.active, n: s.counts.flapping_macs, t: top?.serial, tk: top?.trunk };
+    const pv = { list: [...trunks].sort().slice(0, 3), a: lp.active, n: s.counts.flapping_macs, t: top && (top.name.length > 16 ? top.name.slice(0, 15) + "…" : top.name), tk: top?.trunk };
     if (changed("path", pv)) $("path").innerHTML = pathSvg(pv);
+  }
+
+  // ------------------------------------------------------------------ lokasi penyebab
+  const oltName = (x) => (x.trunk_name ? `${x.trunk_name} (${x.trunk})` : x.trunk ? `OLT di ${x.trunk}` : "OLT belum diketahui");
+  const linkText = (k) => k.kind === "lan"
+    ? `${k.macs.length} perangkat yang sama ada di port LAN keduanya. Kemungkinan tersambung ke kabel, AP, atau switch yang sama.`
+    : `${k.macs.length} klien Wi-Fi modem itu masuk lewat kabel LAN modem ini.`;
+  const linksHtml = (links) => links.map((k) =>
+    `<li><b>${esc(k.name)}</b> <span class="mono">${esc(k.serial)}</span>, ${esc(oltName(k))}<br><span class="hint">${esc(linkText(k))}</span></li>`).join("");
+  const ROLE = { tersangka: "Tersangka", dugaan: "Dugaan", terkait: "Terkait", petunjuk: "Petunjuk" };
+  const ssidHtml = (list) => !list.length ? "" : `<div class="cp-ssid"><h3>SSID yang mencurigakan</h3><ul>${list.map((w) =>
+    `<li data-role="${esc(w.role)}"><span class="ssid">${esc(w.ssid)}</span><span class="ssid-role">${esc(ROLE[w.role] || w.role)}</span>
+      <span class="hint">${esc(w.name)}, <span class="mono">${esc(w.serial)}</span>: ${esc(w.why)}</span></li>`).join("")}</ul></div>`;
+  function culpritHtml(x, c) {
+    const rows = [["Modem", `<span class="mono">${esc(x.serial)}</span> ${esc(x.model)}`], ["OLT", esc(oltName(x))],
+      ["PPPoE", esc(x.pppoe)], ["IP TR069", esc(x.tr069_ip)]].filter((r) => r[1]);
+    return `<div class="cp-head">${c.sure ? "Datangi modem ini dulu" : "Dugaan sementara, buktinya belum cukup"}</div>
+      <div class="cp-name">${esc(x.name)}</div>
+      <dl class="cp-facts">${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("")}</dl>
+      <p class="cp-do">Cabut semua kabel di port LAN modem ini, lalu tunggu 3–4 menit. Kalau jumlah MAC berpindah turun ke 0, penyebabnya ada di kabel itu.</p>
+      ${x.links.length ? `<div class="cp-more"><h3>Modem lain yang terkait</h3><ul>${linksHtml(x.links.slice(0, 3))}</ul></div>` : ""}
+      ${c.devices.length ? `<div class="cp-more"><h3>Cocokkan stiker MAC di lokasi</h3><ul>${c.devices.slice(0, 4).map((d) =>
+        `<li><span class="mono">${esc(d.mac)}</span> ${esc(d.kind)}</li>`).join("")}</ul></div>` : ""}
+      <a class="cp-link" href="genieacs#device/${encodeURIComponent(x.id)}">Buka modem ini di GenieACS</a>`;
   }
 
   // titik kecil yang berjalan di sepanjang garis (paket data)
@@ -268,7 +295,7 @@
     });
   }
   function susHtml(x, i, enter) {
-    const who = [x.pppoe && "PPPoE " + x.pppoe, x.tags.join(", "), x.model, x.trunk && "trunk " + x.trunk, x.tr069_ip && "TR069 " + x.tr069_ip]
+    const who = [x.name !== x.serial && x.serial, x.pppoe && "PPPoE " + x.pppoe, x.tags.join(", "), x.model, x.trunk && oltName(x), x.tr069_ip && "TR069 " + x.tr069_ip]
       .filter(Boolean).map(esc).join(", ");
     const hosts = x.hosts.map((h) =>
       `<tr><td class="mono">${esc(h.mac)}</td><td>${esc(h.ip)}</td><td>${esc(h.name)}</td><td>${esc(h.iface === "802.11" ? "Wi-Fi" : h.iface || "-")}</td>` +
@@ -276,11 +303,13 @@
     return `<details class="sus${enter ? " enter" : ""}" style="--i:${i}" data-level="${esc(x.level)}" data-id="${esc(x.id)}"${open.has(x.id) ? " open" : ""}>
       <summary>
         <div class="score"><b>${x.score}</b><div class="meter"><i style="width:${x.score}%"></i></div></div>
-        <div class="who"><div class="serial">${esc(x.serial)}</div><div class="meta">${who}</div></div>
+        <div class="who"><div class="${x.name === x.serial ? "serial" : "place"}">${esc(x.name)}</div><div class="meta">${who}</div></div>
         <span class="chip ${esc(x.level)}">${ICON[x.level] || ""}${esc(LEVEL[x.level] || x.level)}</span>
       </summary>
       <div class="detail">
         <ul class="reasons">${x.reasons.map((r) => `<li><span class="pts">+${r.points}</span><span>${esc(r.text)}</span></li>`).join("")}</ul>
+        ${x.wifi.length ? `<h4>SSID</h4><p>${x.wifi.map(esc).join(", ")}</p>` : ""}
+        ${x.links.length ? `<h4>Modem lain yang terkait</h4><ul class="links">${linksHtml(x.links)}</ul>` : ""}
         <h4>Perangkat yang terhubung ke ONT ini</h4>
         <div class="scroll"><table><thead><tr><th>MAC</th><th>IP</th><th>Nama</th><th>Lewat</th><th>Port di switch</th><th>Catatan</th></tr></thead><tbody>${hosts}</tbody></table></div>
         <h4>Skor 24 jam terakhir</h4><div class="sparkbox hint">Memuat…</div>
@@ -302,8 +331,8 @@
   function renderFlapping(s) {
     if (!changed("flapping", s.flapping)) return;
     $("flapping").innerHTML = s.flapping.length
-      ? `<div class="xscroll"><table><thead><tr><th>MAC</th><th class="num">Pindah</th><th>Antara port</th><th>Jenis</th></tr></thead><tbody>${s.flapping.map((f) =>
-          `<tr><td class="mono">${esc(f.mac)}</td><td class="num">${f.events}×</td><td class="nowrap">${esc(f.ports.join(" dan "))}</td><td>${esc(f.onts.length ? "host ONT " + f.onts.join(", ") : f.kind)}</td></tr>`).join("")}</tbody></table></div>`
+      ? `<div class="xscroll"><table><thead><tr><th>MAC</th><th class="num">Pindah</th><th>Antara port</th><th>Jenis</th><th>SSID</th></tr></thead><tbody>${s.flapping.map((f) =>
+          `<tr><td class="mono">${esc(f.mac)}</td><td class="num">${f.events}×</td><td class="nowrap">${esc(f.ports.join(" dan "))}</td><td>${esc(f.onts.length ? "host ONT " + f.onts.join(", ") : f.kind)}</td><td>${esc([...new Set((f.wifi || []).map((w) => w.ssid).filter(Boolean))].join(", ") || "-")}</td></tr>`).join("")}</tbody></table></div>`
       : '<p class="empty">Tidak ada MAC yang berpindah-pindah port.</p>';
   }
   function renderSources(s) {
@@ -322,10 +351,16 @@
     $("incidents").innerHTML = list.length
       ? list.map((i) => {
           const t = i.suspects[0];
+          const nm = (q) => (q.name && q.name !== q.serial ? `<b>${esc(q.name)}</b> ` : "") + `<span class="mono">${esc(q.serial)}</span>`;
+          const more = i.suspects.length > 1
+            ? `<details data-inc="${i.id}"${openInc.has(i.id) ? " open" : ""}><summary>Lihat ${i.suspects.length} tersangka</summary><ul class="links">${i.suspects.map((q) =>
+                `<li>${nm(q)}, skor ${q.score}, ${esc(oltName(q))}${q.wifi?.length ? `<br>SSID: ${esc(q.wifi.join(", "))}` : ""}${q.reasons?.length ? `<br><span class="hint">${esc(q.reasons.join("; "))}</span>` : ""}</li>`).join("")}</ul></details>` : "";
           return `<div class="inc"><div class="when">${i.end_ts ? "" : '<span class="live"></span>'}${esc(fmtDay(i.start_ts))}, ${i.end_ts ? "selama " + fmtDur(i.end_ts - i.start_ts) : "masih berlangsung"}</div>` +
-            `<div class="meta">${i.blocked_vlans.length ? esc(i.blocked_vlans.join(", ")) + " diblokir. " : ""}${t ? `Tersangka: <span class="mono">${esc(t.serial)}</span> (skor ${t.score})` : "Tersangka tidak ditemukan"}</div></div>`;
+            `<div class="meta">${i.blocked_vlans.length ? esc(i.blocked_vlans.join(", ")) + " diblokir. " : ""}${t ? `Tersangka: ${nm(t)} (skor ${t.score})` : "Tersangka tidak ditemukan"}</div>${more}</div>`;
         }).join("")
       : '<p class="empty">Belum ada kejadian loop yang tercatat.</p>';
+    $("incidents").querySelectorAll("details").forEach((d) => d.addEventListener("toggle", () =>
+      d.open ? openInc.add(+d.dataset.inc) : openInc.delete(+d.dataset.inc)));
   }
 
   // ------------------------------------------------------------------ chart

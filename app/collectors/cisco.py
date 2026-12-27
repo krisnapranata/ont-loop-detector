@@ -27,6 +27,7 @@ class FlapEvent:
 class SwitchData:
     flaps: list[FlapEvent] = field(default_factory=list)
     mac_ports: dict[int, dict[str, str]] = field(default_factory=dict)  # vlan -> {mac: port}
+    port_names: dict[str, str] = field(default_factory=dict)  # port -> deskripsi yang ditulis di switch
 
 
 # ---------------------------------------------------------------- parser
@@ -77,6 +78,14 @@ def parse_mac_table(text: str) -> dict[int, dict[str, str]]:
         if m and port.upper() != "CPU":
             out.setdefault(int(vlan), {})[m] = port
     return out
+
+
+_DESCROW = re.compile(r"^(\S+)[ \t]+(?:up|down|admin down|deleted)[ \t]+(?:up|down)[ \t]+(\S.*?)\s*$", re.M)
+
+
+def parse_descriptions(text: str) -> dict[str, str]:
+    """Keluaran `show interfaces description` -> {port: deskripsi}; port tanpa deskripsi dilewati."""
+    return dict(_DESCROW.findall((text or "").replace("\r", "")))
 
 
 # ---------------------------------------------------------------- transport
@@ -206,6 +215,7 @@ def fetch(cfg: Config) -> SwitchData:
         log = s.run("show logging | include MACFLAP")
         tables = s.run(f"show mac address-table vlan {cfg.hotspot_vlan}")
         tables += "\n" + s.run(f"show mac address-table vlan {cfg.tr069_vlan}")
+        names = parse_descriptions(s.run("show interfaces description"))
     finally:
         s.close()
-    return SwitchData(flaps=parse_flaps(log, now), mac_ports=parse_mac_table(tables))
+    return SwitchData(flaps=parse_flaps(log, now), mac_ports=parse_mac_table(tables), port_names=names)

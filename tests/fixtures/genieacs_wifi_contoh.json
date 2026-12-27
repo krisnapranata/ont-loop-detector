@@ -1,0 +1,105 @@
+{
+ "000AC2-HG6145D2-FHTT0D10A37E": {
+  "1": {
+   "SSID": {
+    "_value": "WIFI CONTOH@WARUNG MELATI"
+   },
+   "AssociatedDevice": {}
+  },
+  "2": {
+   "SSID": {
+    "_value": "fh_ssid2"
+   }
+  },
+  "5": {
+   "SSID": {
+    "_value": "WIFI CONTOH@WARUNG MELATI 5G"
+   }
+  }
+ },
+ "000AC2-HG6243C-FHTTF62D89EB": {
+  "1": {
+   "SSID": {
+    "_value": "WIFI CONTOH@POS RONDA"
+   },
+   "AssociatedDevice": {
+    "1": {
+     "AssociatedDeviceMACAddress": {
+      "_value": "10:82:D7:6D:E4:FC",
+      "_timestamp": "2026-11-14T02:37:30.000Z"
+     }
+    },
+    "2": {
+     "AssociatedDeviceMACAddress": {
+      "_value": "22:DA:92:93:C4:C8",
+      "_timestamp": "2026-11-14T02:37:30.000Z"
+     }
+    }
+   }
+  },
+  "2": {
+   "SSID": {
+    "_value": "fh_ssid2"
+   }
+  },
+  "5": {
+   "SSID": {
+    "_value": "WIFI CONTOH@POS RONDA 5G"
+   }
+  }
+ },
+ "000AC2-HG6145F-FHTTCB64AEB5": {
+  "1": {
+   "SSID": {
+    "_value": "WIFI CONTOH@BENGKEL"
+   },
+   "AssociatedDevice": {}
+  },
+  "2": {
+   "SSID": {
+    "_value": "fh_ssid2"
+   }
+  },
+  "5": {
+   "SSID": {
+    "_value": "WIFI CONTOH@BENGKEL 5G"
+   }
+  }
+ },
+ "000AC2-HG6145D2-FHTT8513106B": {
+  "1": {
+   "SSID": {
+    "_value": "WIFI CONTOH@KANTIN"
+   },
+   "AssociatedDevice": {}
+  },
+  "2": {
+   "SSID": {
+    "_value": "fh_ssid2"
+   }
+  },
+  "5": {
+   "SSID": {
+    "_value": "WIFI CONTOH@KANTIN 5G"
+   }
+  }
+ },
+ "000AC2-HG6145D2-FHTT610E689D": {
+  "1": {
+   "SSID": {
+    "_value": "WIFI CONTOH@LAPANGAN"
+   },
+   "AssociatedDevice": {}
+  },
+  "2": {
+   "SSID": {
+    "_value": "fh_ssid2"
+   }
+  },
+  "5": {
+   "SSID": {
+    "_value": "WIFI CONTOH@LAPANGAN 5G"
+   }
+  }
+ }
+}

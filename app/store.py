@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 MAX_MOVES = 200  # batas baris per pemeriksaan supaya badai loop tidak membengkakkan database
+MAX_SUSPECTS = 8  # tersangka yang disimpan per kejadian
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS samples (
@@ -63,19 +64,25 @@ class Store:
             )
             return cur.lastrowid
 
-    def update_incident(self, inc_id: int, a: dict) -> None:
-        """Simpan tersangka terbaik selama kejadian berlangsung (jangan timpa dengan daftar kosong)."""
+    def update_incident(self, inc_id: int, a: dict) -> list[dict]:
+        """Gabungkan tersangka sepanjang kejadian: tiap ONT disimpan pada skor tertingginya, karena buktinya
+        sering hanya terlihat sebentar (router memblokir VLAN, tabel host ONT berubah)."""
         top = _top(a)
         with self._lock, self._db:
             row = self._db.execute("SELECT blocked_vlans, suspects FROM incidents WHERE id=?", (inc_id,)).fetchone()
             if not row:
-                return
+                return []
             vl = sorted(set(json.loads(row["blocked_vlans"] or "[]")) | set(a["loop"]["blocked_vlans"]))
             old = json.loads(row["suspects"] or "[]")
-            best = top if (top and (not old or top[0]["score"] >= old[0]["score"])) else old
+            best = {s["id"]: s for s in old}
+            for s in top:
+                if s["id"] not in best or _rank(s) >= _rank(best[s["id"]]):
+                    best[s["id"]] = s
+            best = sorted(best.values(), key=_rank, reverse=True)[:MAX_SUSPECTS]
             self._db.execute(
                 "UPDATE incidents SET blocked_vlans=?, suspects=? WHERE id=?", (json.dumps(vl), json.dumps(best), inc_id)
             )
+        return best
 
     def close_incident(self, inc_id: int, ts: int) -> None:
         with self._lock, self._db:
@@ -154,10 +161,16 @@ class Store:
         return {"ts": [r["ts"] for r in rows], "score": [r["score"] for r in rows]}
 
 
+def _rank(s: dict) -> tuple:
+    return s["level"] == "kuat", s["score"]
+
+
 def _top(a: dict) -> list[dict]:
     return [
         {"id": s["id"], "serial": s["serial"], "label": s["label"], "score": s["score"], "level": s["level"],
-         "trunk": s["trunk"], "tr069_ip": s["tr069_ip"]}
-        for s in a["suspects"][:5]
+         "trunk": s["trunk"], "tr069_ip": s["tr069_ip"], "ts": a["ts"],
+         "name": s.get("name", ""), "wifi": s.get("wifi", []), "pppoe": s.get("pppoe", ""),
+         "trunk_name": s.get("trunk_name", ""), "reasons": [r["text"] for r in s["reasons"]]}
+        for s in sorted(a["suspects"], key=_rank, reverse=True)[:MAX_SUSPECTS]
         if s["level"] != "normal"
     ]

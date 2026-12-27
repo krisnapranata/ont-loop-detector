@@ -71,7 +71,10 @@ class Monitor:
             if not self.replay:
                 self.switch.refresh()
                 self.router.refresh()
-                acs_due = force_acs or self.acs.data is None or now - self.acs.last_try >= self.cfg.acs_interval_sec
+                every = self.cfg.acs_interval_sec
+                if self._incident is not None:
+                    every = min(every, self.cfg.acs_interval_loop_sec)
+                acs_due = force_acs or self.acs.data is None or now - self.acs.last_try >= every
                 if acs_due:
                     self.acs.refresh()
             a = analyze(self.cfg, self.acs.data, self.switch.data, self.router.data, now)
@@ -79,6 +82,7 @@ class Monitor:
             if a["loop"]["active"] and self._incident is None and not self.replay and now - self.acs.last_try > 60:
                 self.acs.refresh()
                 a = analyze(self.cfg, self.acs.data, self.switch.data, self.router.data, now)
+            a["incident_suspects"] = []
             self._track(a, now)
             # tanpa switch maupun router, ada-tidaknya loop tidak bisa dipastikan: jangan dilaporkan "normal"
             a["loop"]["known"] = self.replay or any(s.enabled and s.ok for s in (self.switch, self.router))
@@ -102,12 +106,13 @@ class Monitor:
             if self._incident is None:
                 self._incident = self.store.open_incident(a)
                 self._incident_start = now
+                a["incident_suspects"] = self.store.update_incident(self._incident, a)
                 self.notifier.send(N.msg_loop_start(a), key="loop_start")
                 self._known_strong = set(strong)
             else:
                 if not self._incident_start:
                     self._incident_start = now
-                self.store.update_incident(self._incident, a)
+                a["incident_suspects"] = self.store.update_incident(self._incident, a)
                 for i, s in strong.items():
                     if i not in self._known_strong:
                         self.notifier.send(N.msg_new_suspect(s), key="suspect:" + i)

@@ -109,8 +109,18 @@ Rules that are easy to break:
 
 - A MAC counts as flapping only with ≥ `flap_min_events` events inside `flap_window_sec`; a single
   move is treated as ordinary Wi-Fi roaming.
-- Level `kuat` (strong suspect) requires score ≥ threshold **and** a `flap_lan` reason (a device on the
-  ONT's LAN port is actually flapping). Without that proof the cap is `berisiko`, whatever the score.
+- Level `kuat` (strong suspect) requires score ≥ threshold **and** proof: a `flap_lan` reason (a device on
+  the ONT's LAN port is actually flapping) or, during a loop, ≥ 2 Wi-Fi clients of ONTs on another trunk
+  arriving through this ONT's LAN port. Without proof the cap is `berisiko`, whatever the score.
+- `links` ties an ONT to others through shared MACs (`lan` = same device on both LAN ports, `wifi` = the
+  other ONT's Wi-Fi client seen on this LAN port). Records more than `SAME_TIME_SEC` apart are ignored
+  (roaming). A `wifi` link says where the phone is, not that the cable ends there: never word it as proof
+  against the other ONT.
+- `culprit` (id + `sure`) is what the hero card and technicians act on; it is `None` without a loop.
+- `suspect_ssids` lists SSIDs worth checking, by `role`: `tersangka`/`dugaan` (the suspect's own), `terkait`
+  (linked ONT) and `petunjuk` (where a flapping client is connected). The last two are hints, not accusations.
+- Location hints come from the SSID (text after `@`), the PPPoE comment on the router, and the switch port
+  description. Factory SSIDs are skipped.
 - The cross-trunk signal only considers LAN-port or flapping hosts; Wi-Fi clients legitimately appear
   on another trunk.
 - The VLAN name in parentheses in MikroTik's "received loop protect packet … (vlanX)" log is ignored on
@@ -153,7 +163,7 @@ and hostnames replaced; passwords removed). Files ending in `_contoh` are synthe
 management pages (WiFi/WAN parameters, switch port status, router interfaces, hotspot users, and
 `genieacs_ui_contoh.json`: a made-up GenieACS `ui.*` layout plus admin entries), not captures. Never
 commit the real GenieACS config of a deployment. `tests/fixtures/expected.json` names the ONT that must rank first and the ones that must be
-`berisiko`. The repository is public: never commit real device
+`berisiko`. `genieacs_wifi_contoh.json` and `cisco_descriptions.txt` are synthetic. The repository is public: never commit real device
 credentials, public IPs, customer names, or un-anonymised captures, and re-check for personal names in
 hostnames if fixtures are regenerated.
 

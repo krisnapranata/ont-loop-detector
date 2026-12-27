@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import time
 from collections import defaultdict
+from datetime import datetime
 
 from .collectors.cisco import SwitchData
 from .collectors.genieacs import Ont
@@ -14,6 +15,83 @@ from .config import Config
 from .util import is_random_mac, mac_add, oui
 
 LEVEL_STRONG, LEVEL_RISK, LEVEL_NORMAL = "kuat", "berisiko", "normal"
+
+
+# HP yang pindah tempat sempat tercatat di dua ONT. Dua catatan hanya dianggap bersamaan bila waktunya berdekatan.
+SAME_TIME_SEC = 15 * 60
+# alasan yang menunjukkan ONT ikut dalam loop yang sedang terjadi (bukan sekadar punya AP di port LAN)
+_INVOLVED = {"flap_lan", "flap_wifi", "foreign_wifi", "cross_trunk", "multi_ont"}
+
+
+def _same_time(a: str, b: str) -> bool:
+    try:
+        ta, tb = (datetime.fromisoformat(x.replace("Z", "+00:00")) for x in (a, b))
+        return abs((ta - tb).total_seconds()) <= SAME_TIME_SEC
+    except (ValueError, TypeError):
+        return True  # waktu tidak dilaporkan
+
+
+def _links(o: Ont, lan_at: dict, wifi_at: dict, flapping: dict) -> list[dict]:
+    """ONT lain yang perangkatnya juga terlihat di port LAN ONT ini.
+
+    lan  = perangkat yang sama ada di port LAN keduanya: keduanya menempel ke kabel/AP/switch yang sama.
+    wifi = klien Wi-Fi ONT lain masuk lewat kabel LAN ONT ini: ada kabel yang membawa jaringan lain ke sini."""
+    found: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for h in o.hosts:
+        if not h.iface.lower().startswith("eth"):
+            continue
+        for kind, index in (("lan", lan_at), ("wifi", wifi_at)):
+            for other, seen in index.get(h.mac, {}).items():
+                if other != o.id and _same_time(h.seen, seen):
+                    found[(other, kind)].add(h.mac)
+    return [{"id": i, "kind": k, "macs": sorted(m), "flapping": any(x in flapping for x in m)}
+            for (i, k), m in found.items()]
+
+
+def _suspect_ssids(suspects: list[dict], flap_list: list[dict], culprit: dict | None) -> list[dict]:
+    """SSID yang patut diperiksa saat loop, dari yang paling kuat: milik tersangka, milik ONT yang terkait
+    dengannya, lalu tempat perangkat yang berpindah-pindah tersambung. Dua yang terakhir hanya petunjuk."""
+    out: dict[tuple[str, str], dict] = {}
+
+    def add(ssid: str, o: dict, role: str, why: str) -> None:
+        if ssid:
+            out.setdefault((o["id"], ssid), {"ssid": ssid, "id": o["id"], "serial": o["serial"], "name": o["name"],
+                                             "trunk": o["trunk"], "role": role, "why": why})
+
+    main = [s for s in suspects if s["level"] == LEVEL_STRONG or (culprit and s["id"] == culprit["id"])]
+    main.sort(key=lambda s: not (culprit and s["id"] == culprit["id"]))
+    for s in main:
+        for n in s["wifi"]:
+            strong = s["level"] == LEVEL_STRONG
+            add(n, s, "tersangka" if strong else "dugaan", "Wi-Fi modem tersangka" if strong else "Wi-Fi modem yang diduga")
+    for s in main:
+        for k in s["links"]:
+            for n in k["wifi"]:
+                add(n, k, "terkait", f"perangkatnya terlihat di port LAN {s['name']}")
+    for f in flap_list:
+        for w in f["wifi"]:
+            add(w["ssid"], w, "petunjuk", f"{f['mac']} yang berpindah-pindah tersambung di sini")
+    return list(out.values())[:12]
+
+
+def _culprit(suspects: list[dict], flap_list: list[dict]) -> dict | None:
+    """Kesimpulan untuk teknisi: ONT mana yang didatangi dulu, dan ONT mana yang diduga tersambung dengannya."""
+    def involved(s: dict) -> int:
+        return sum(r["points"] for r in s["reasons"] if r["code"] in _INVOLVED)
+
+    pool = [s for s in suspects if s["level"] == LEVEL_STRONG]
+    sure = bool(pool)
+    if not pool:
+        pool = [s for s in suspects if s["level"] == LEVEL_RISK and involved(s)]
+    if not pool:
+        return None
+    top = max(pool, key=lambda s: (involved(s), s["score"]))
+    return {
+        "id": top["id"],
+        "sure": sure,
+        # perangkat penyambung yang tidak terdaftar di ACS: MAC-nya bisa dicocokkan dengan stiker di lokasi
+        "devices": [{"mac": f["mac"], "kind": f["kind"]} for f in flap_list if "bukan ONT terdaftar" in f["kind"]],
+    }
 
 
 def _trunk_of(ont: Ont, cfg: Config, switch: SwitchData | None, router: RouterData | None) -> str:
@@ -80,9 +158,29 @@ def analyze(
                 if m:
                     vendor_by_oui.setdefault(oui(m), o.vendor)
 
+    trunk_by_id = {o.id: _trunk_of(o, cfg, switch, router) for o in onts}
+    lan_at: dict[str, dict[str, str]] = defaultdict(dict)  # mac -> {ont: waktu terlihat di port LAN}
+    wifi_at: dict[str, dict[str, str]] = defaultdict(dict)  # mac -> {ont: waktu tersambung ke Wi-Fi}
+    for o in onts:
+        for h in o.hosts:
+            if h.iface.lower().startswith("eth"):
+                lan_at[h.mac][o.id] = h.seen
+        for m, seen in o.wifi_macs.items():
+            wifi_at[m][o.id] = seen
+    port_names = switch.port_names if switch else {}
+    ppp_notes = router.ppp_notes if router else {}
+
+    def identity(o: Ont) -> dict:
+        """Siapa dan di mana ONT ini, dari semua sumber yang ada."""
+        t = trunk_by_id[o.id]
+        note = ppp_notes.get(o.pppoe, "") if o.pppoe else ""
+        return {"id": o.id, "serial": o.serial, "name": note or o.place or o.label, "note": note,
+                "wifi": o.wifi_names[:3], "pppoe": o.pppoe, "trunk": t, "trunk_name": port_names.get(t, "")}
+
+    onts_by_id = {o.id: o for o in onts}
     suspects = []
     for o in onts:
-        trunk = _trunk_of(o, cfg, switch, router)
+        trunk = trunk_by_id[o.id]
         reasons, score, flagged = [], 0, {}
 
         def flag(mac: str, f: str) -> None:
@@ -158,6 +256,23 @@ def analyze(
             )
             for h in multi:
                 flag(h.mac, "multi")
+        links = _links(o, lan_at, wifi_at, flapping)
+        foreign = {m for k in links if k["kind"] == "wifi" for m in k["macs"]}
+        foreign_far = {m for k in links if k["kind"] == "wifi" and trunk and trunk_by_id[k["id"]] not in ("", trunk)
+                       for m in k["macs"]}
+        bridged = loop_active and len(foreign_far) >= 2  # satu saja bisa HP yang sedang pindah tempat
+        if foreign:
+            pts = 40 if bridged else 20
+            score += pts
+            reasons.append(
+                {
+                    "code": "foreign_wifi",
+                    "points": pts,
+                    "text": f"{len(foreign)} klien Wi-Fi milik ONT lain masuk lewat kabel LAN ONT ini",
+                }
+            )
+            for m in foreign:
+                flag(m, "foreign")
         if score and o.uptime_hours is not None and o.uptime_hours < cfg.recent_reboot_hours:
             score += 10
             reasons.append(
@@ -170,9 +285,10 @@ def analyze(
         if not score:
             continue
         score = min(100, score)
-        # "kuat" hanya bila ada bukti loop sedang terjadi lewat ONT ini (perangkat di port LAN-nya flapping);
-        # tanpa itu paling tinggi "berisiko", berapa pun skornya.
-        has_proof = any(r["code"] == "flap_lan" for r in reasons)
+        # "kuat" hanya bila ada bukti loop sedang terjadi lewat ONT ini: perangkat di port LAN-nya flapping, atau
+        # saat loop minimal dua klien Wi-Fi dari trunk OLT lain masuk lewat kabel LAN-nya .
+        # Tanpa itu paling tinggi "berisiko", berapa pun skornya.
+        has_proof = any(r["code"] == "flap_lan" for r in reasons) or bridged
         if score >= cfg.score_strong and has_proof:
             level = LEVEL_STRONG
         elif score >= cfg.score_risk:
@@ -181,15 +297,17 @@ def analyze(
             level = LEVEL_NORMAL
         suspects.append(
             {
-                "id": o.id,
-                "serial": o.serial,
+                **identity(o),
                 "model": o.model,
                 "vendor": o.vendor,
                 "label": o.label,
-                "pppoe": o.pppoe,
                 "tags": o.tags,
                 "tr069_ip": o.tr069_ip,
-                "trunk": trunk,
+                "rx_power": o.rx_power,
+                "links": sorted(
+                    ({**identity(onts_by_id[k["id"]]), **k} for k in links),
+                    key=lambda k: (k["kind"] != "lan", not k["flapping"], -len(k["macs"]), k["trunk"] == trunk, k["serial"]),
+                )[:6],
                 "uptime_hours": o.uptime_hours,
                 "last_inform": o.last_inform,
                 "score": score,
@@ -224,7 +342,8 @@ def analyze(
             kind = "MAC acak (HP/laptop)"
         else:
             kind = "tidak dikenal"
-        return {"mac": m, "events": n, "ports": sorted(ports[m]), "kind": kind, "onts": owners}
+        wifi = [{**identity(onts_by_id[i]), "ssid": onts_by_id[i].client_ssid.get(m, "")} for i in sorted(wifi_at.get(m, ()))]
+        return {"mac": m, "events": n, "ports": sorted(ports[m]), "kind": kind, "onts": owners, "wifi": wifi}
 
     flap_list = [describe(m, n) for m, n in sorted(flapping.items(), key=lambda kv: -kv[1])]
     # semua MAC yang pindah port di jendela ini (termasuk sekali pindah); jumlah events-nya = flap_events
@@ -233,6 +352,7 @@ def analyze(
         for m, n in sorted(events.items(), key=lambda kv: (-kv[1], kv[0]))
     ]
 
+    culprit = _culprit(suspects, flap_list) if loop_active else None
     strong = sum(1 for s in suspects if s["level"] == LEVEL_STRONG)
     risk = sum(1 for s in suspects if s["level"] == LEVEL_RISK)
     return {
@@ -253,6 +373,8 @@ def analyze(
             "no_host_data": sum(1 for o in onts if not o.has_host_data),
         },
         "suspects": suspects,
+        "culprit": culprit,
+        "suspect_ssids": _suspect_ssids(suspects, flap_list, culprit) if loop_active else [],
         "flapping": flap_list,
         "moved": moved,
         "vlans": [

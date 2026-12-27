@@ -29,11 +29,24 @@ Setiap ONT diberi skor:
 | Klien ber-IP hotspot terlihat lewat port LAN | +30 |
 | Host di port LAN tercatat di switch pada trunk OLT lain | +20 |
 | Perangkat di port LAN juga muncul di ONT lain | +15 |
+| Klien Wi-Fi milik ONT lain masuk lewat kabel LAN | +20, atau +40 bila saat loop ada ≥ 2 klien dari trunk OLT lain |
 | ONT baru menyala (di bawah `RECENT_REBOOT_HOURS`) dan punya sinyal lain | +10 |
 
-- **Tersangka kuat**: skor ≥ 60 **dan** ada perangkat di port LAN-nya yang sedang berpindah port.
+- **Tersangka kuat**: skor ≥ 60 **dan** ada bukti: perangkat di port LAN-nya sedang berpindah port, atau saat loop
+  ada ≥ 2 klien Wi-Fi dari trunk OLT lain yang masuk lewat kabel LAN-nya.
 - **Berisiko**: skor 30–59. Belum menimbulkan loop, tetapi punya perangkat di port LAN yang bisa memicunya.
 - Satu kali pindah port dianggap roaming biasa; MAC baru dihitung bila pindah ≥ `FLAP_MIN_EVENTS` kali dalam `FLAP_WINDOW_SEC`.
+
+### Menemukan lokasinya
+
+Saat loop, kotak paling atas dashboard (dan pesan Telegram) menyebut modem yang harus didatangi dulu:
+nama tempat, serial, OLT, PPPoE, dan modem lain yang terkait. Namanya diambil dari komentar PPPoE di
+MikroTik (hanya yang sedang online), lalu dari nama Wi-Fi ONT (teks setelah `@`). Nama OLT diambil dari
+`description` port trunk di switch. Bagian "SSID yang mencurigakan" memuat
+SSID milik tersangka, milik modem yang terkait, dan tempat perangkat yang berpindah-pindah tersambung;
+dua yang terakhir hanya petunjuk. SSID AP/repeater yang tidak terdaftar di ACS tidak bisa dibaca. Tersangka sepanjang kejadian tersimpan di "Riwayat kejadian".
+Selama loop, data ACS dibaca tiap `ACS_INTERVAL_LOOP_SEC` (60 detik). Kesegarannya tetap bergantung pada
+jadwal inform ONT, dan ONT tanpa data host tidak bisa dinilai.
 
 Loop dianggap aktif bila ada VLAN yang diblokir loop-protect, atau MAC router sendiri kembali
 lewat trunk OLT, atau ada ≥ `LOOP_MIN_FLAPPING_MACS` MAC yang terus berpindah.

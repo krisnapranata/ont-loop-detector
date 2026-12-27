@@ -43,12 +43,23 @@ class Notifier:
 
 
 def fmt_suspect(s: dict) -> str:
-    who = s["label"] if s["label"] != s["serial"] else "-"
-    return (
-        f"• {s['serial']} ({s['model']}) skor {s['score']}\n"
-        f"  pelanggan: {who} | TR069: {s['tr069_ip'] or '-'} | trunk: {s['trunk'] or '-'}\n"
-        + "\n".join(f"  - {r['text']}" for r in s["reasons"])
-    )
+    olt = " / ".join(x for x in (s["trunk_name"], s["trunk"]) if x) or "-"
+    lines = [
+        f"📍 {s['name']}",
+        f"  modem: {s['serial']} ({s['model']}), skor {s['score']}",
+        f"  Wi-Fi: {', '.join(s['wifi']) or '-'} | PPPoE: {s['pppoe'] or '-'}",
+        f"  OLT: {olt} | TR069: {s['tr069_ip'] or '-'}",
+        *(f"  - {r['text']}" for r in s["reasons"]),
+    ]
+    lines += [f"  ↔ {fmt_link(k)}" for k in s["links"][:3]]
+    return "\n".join(lines)
+
+
+def fmt_link(k: dict) -> str:
+    n = len(k["macs"])
+    how = (f"{n} perangkat ada di port LAN keduanya" if k["kind"] == "lan"
+           else f"{n} klien Wi-Fi-nya masuk lewat kabel LAN modem ini")
+    return f"{k['name']} ({k['serial']}, {k['trunk'] or 'trunk ?'}): {how}"
 
 
 def msg_loop_start(a: dict) -> str:
@@ -58,6 +69,8 @@ def msg_loop_start(a: dict) -> str:
         lines += ["ONT tersangka kuat:", *(fmt_suspect(s) for s in strong[:3])]
     else:
         lines.append("Belum ada ONT tersangka kuat; lihat dashboard untuk ONT berisiko.")
+    if a.get("suspect_ssids"):
+        lines += ["", "SSID yang mencurigakan:", *(f"📶 {w['ssid']} ({w['role']}, {w['serial']})" for w in a["suspect_ssids"][:6])]
     return "\n".join(lines)
 
 
