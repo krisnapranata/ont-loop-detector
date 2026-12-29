@@ -58,16 +58,18 @@
     const earlier = lp.active ? (s.incident_suspects || []).filter((x) => x.level === "kuat" && x.id !== top?.id).slice(0, 3) : [];
     const risk = s.counts.risk;
     $("stateLine").textContent = `Dipantau langsung, terakhir ${fmtTime(s.ts)}`;
+    // satu sumber mati: hasilnya bersih tetapi belum lengkap, jadi jangan disebut normal
+    const bad = s.replay ? [] : s.sources.filter((x) => x.name !== "genieacs" && !(x.enabled && x.ok)).map((x) => x.label);
     const phase = lp.known === false ? "unknown" : lp.active ? "loop" : lp.clearing ? "clearing" : "ok";
     const chains = s.chains || [];
     lastState = s;
     renderCuts(s);
     const roots = chains.length ? [] : (s.chain_items || []).filter((x) => !x.parent && x.cut.id).sort((p, q) => q.caused - p.caused).slice(0, 12);
-    const view = { phase, cuts: s.cuts, roots: roots.map((x) => x.id), r: lp.reasons, t: top && [top.name, top.serial, top.wifi, top.trunk, top.trunk_name, top.tr069_ip, top.reasons, top.links], c, earlier, w: s.suspect_ssids, chains, l: s.counts.lan_reporting };
+    const view = { phase, bad, cuts: s.cuts, roots: roots.map((x) => x.id), r: lp.reasons, t: top && [top.name, top.serial, top.wifi, top.trunk, top.trunk_name, top.tr069_ip, top.reasons, top.links], c, earlier, w: s.suspect_ssids, chains, l: s.counts.lan_reporting };
     if (changed("status", view)) {
-      el.dataset.state = phase === "clearing" ? "unknown" : phase;
+      el.dataset.state = phase === "clearing" || (phase === "ok" && bad.length) ? "unknown" : phase;
       $("statusTitle").textContent = { loop: "Loop sedang terjadi", clearing: "Loop berhenti, sedang dipastikan",
-        ok: "Jaringan normal", unknown: "Status loop belum bisa dipastikan" }[phase];
+        ok: bad.length ? "Belum terlihat loop" : "Jaringan normal", unknown: "Status loop belum bisa dipastikan" }[phase];
       const a = $("statusAction");
       const chain = chainsHtml(chains, lp.active);
       a.hidden = !(lp.active || chain);
@@ -81,7 +83,7 @@
     }
     // kalimat ini memuat durasi, jadi diperbarui tiap putaran tanpa menggambar ulang yang lain
     if (phase === "loop") {
-      const where = lp.blocked_vlans.length ? `${lp.blocked_vlans.join(", ")} diblokir router` : "Belum ada VLAN yang diblokir router";
+      const where = lp.blocked_vlans.length ? `${lp.blocked_vlans.join(", ")} diblokir MikroTik` : "MikroTik belum memblokir VLAN";
       const since = s.incident_start ? `, sejak ${fmtTime(s.incident_start)} (${fmtDur(s.ts - s.incident_start)})` : "";
       $("statusSub").textContent = where + since + ".";
     } else if (phase === "clearing") {
@@ -90,9 +92,10 @@
       const bad = s.sources.filter((x) => x.name !== "genieacs").map((x) => `${x.label} ${x.enabled ? "gagal dibaca" : "belum diatur"}`);
       $("statusSub").innerHTML = `${esc(bad.join(", "))}. Tanpa keduanya aplikasi hanya bisa menandai ONT berisiko, bukan memastikan ada loop. Isi di halaman <a href="pengaturan">Pengaturan</a>.`;
     } else {
-      $("statusSub").textContent = "Tidak ada loop saat ini." + (lp.residual
-        ? ` ${lp.residual} perangkat masih terlihat di dua OLT, tetapi layanan tidak terganggu.` : "");
+      $("statusSub").textContent = (lp.residual ? `${lp.residual} perangkat masih bolak-balik di dua OLT, tetapi belum termasuk loop.` : "Tidak ada tanda loop pada pemeriksaan terakhir.")
+        + (bad.length ? ` ${bad.join(", ")} tidak terbaca, jadi pemeriksaannya belum lengkap.` : "");
     }
+    renderTodo(s, phase, bad);
     renderLastLoop();
     const trunks = new Set();
     s.suspects.forEach((x) => x.trunk && trunks.add(x.trunk));
@@ -266,36 +269,75 @@
     // jaring pengaman: bila tab di latar belakang, animasi bisa tertahan; pastikan angka akhirnya benar
     setTimeout(() => { if (+el.dataset.v === to) el.textContent = to; }, dur + 150);
   }
-  function renderFigures(s) {
-    const c = s.counts;
-    const items = [
-      ["strong", c.strong, "tersangka kuat", c.strong > 0],
-      ["risk", c.risk, "ONT berisiko", false],
-      ["flap", c.flapping_macs, "MAC berpindah-pindah", c.flapping_macs > 0 && s.loop.active],
-      ["hs", c.hotspot_active, "user hotspot aktif", false],
-      ["cov", `${c.total_onts - c.no_host_data}/${c.total_onts}`, "ONT dengan data host", false],
+  // sumber yang gagal dibaca tidak boleh tampil sebagai "aman"
+  const readable = (s, name) => s.replay || s.sources.some((x) => x.name === name && x.enabled && x.ok);
+  const offCuts = (s) => s.cuts.filter((c) => !c.on_ts);
+  // tiap kartu: [kunci, judul, nilai, keadaan, label keadaan, arti]
+  function figureItems(s) {
+    const c = s.counts, lp = s.loop, off = offCuts(s).length, blocked = lp.blocked_vlans.length;
+    const n = lp.active ? Math.max(c.flapping_macs, (s.moved || []).length) : c.flapping_macs;
+    const flap = !readable(s, "cisco") ? ["?", "unknown", "Tidak diketahui", "Switch tidak terbaca, jadi belum tentu aman."]
+      : lp.active ? [n, n ? "bad" : "watch", n ? "Bahaya" : "Pantau", n ? "Perangkat ini terlihat berpindah OLT dalam beberapa menit terakhir." : "Tanda loop datang dari sumber lain, lihat kotak di atas."]
+      : lp.residual ? [n, "watch", "Pantau", "Mungkin ada jalur ganda. Lihat apakah jumlahnya bertambah."]
+      : n ? [n, "ok", "Wajar", "Satu atau dua HP bisa saja hanya berpindah sinyal antar-modem."]
+      : [0, "ok", "Aman", "Tidak ada perangkat yang terlihat di dua OLT."];
+    const block = !readable(s, "mikrotik") ? ["?", "unknown", "Tidak diketahui", "Router tidak terbaca."]
+      : blocked ? ["Ya", "bad", "Bahaya", "Loop penuh: MikroTik memutus VLAN ini sementara."]
+      : ["Tidak", lp.active ? "watch" : "ok", lp.active ? "Belum" : "Aman", lp.active ? "Wajar walau ada loop: MikroTik hanya memblokir saat loop penuh." : "MikroTik tidak memutus VLAN karena loop."];
+    return [
+      ["flap", "Perangkat bolak-balik", ...flap],
+      ["block", "VLAN diblokir MikroTik", ...block],
+      ["hs", "User hotspot aktif", c.hotspot_active ?? "?", c.hotspot_active == null ? "unknown" : "info", c.hotspot_active == null ? "Tidak diketahui" : "Info",
+        c.hotspot_active == null ? "Router tidak terbaca." : "Bila mendadak turun mendekati 0, banyak pelanggan sedang putus."],
+      ["cut", "Port LAN yang dimatikan", off, off ? "watch" : "ok", off ? "Perlu ditindaklanjuti" : "Tidak ada", off ? "Hotspot di belakang port itu ikut mati." : "Tidak ada port yang dimatikan lewat aplikasi."],
+      ["cov", "Modem yang bisa dinilai", `${c.total_onts - c.no_host_data}/${c.total_onts}`, "info", "Info", c.no_host_data ? "Sisanya tidak mengirim data, jadi penyebab loop bisa juga di sana." : "Semua modem mengirim data."],
     ];
-    const el = $("figures");
+  }
+  function renderFigures(s) {
+    const items = figureItems(s), el = $("figures");
     if (!el.querySelector("[data-k]"))
-      el.innerHTML = items.map(([k, , l]) => `<div data-k="${k}"><dd data-v="0">0</dd><dt>${esc(l)}</dt></div>`).join("");
-    items.forEach(([k, v, , alert]) => {
-      const card = el.querySelector(`[data-k="${k}"]`), dd = card.firstElementChild;
-      card.classList.toggle("alert", !!alert);
+      el.innerHTML = items.map(([k, title]) => `<div data-k="${k}"><dt>${esc(title)}</dt><dd class="val" data-v="0">0</dd><dd class="mean"><b></b><span></span></dd></div>`).join("");
+    items.forEach(([k, , v, state, tag, mean]) => {
+      const card = el.querySelector(`[data-k="${k}"]`), dd = card.querySelector(".val");
+      card.dataset.state = state;
+      card.querySelector(".mean b").textContent = tag;
+      card.querySelector(".mean span").textContent = mean;
       const prev = dd.dataset.raw;
       dd.dataset.raw = String(v);
       if (typeof v === "number") countUp(dd, v);
-      else dd.textContent = v ?? "–";
+      else { dd.dataset.v = 0; dd.textContent = v; }
       if (prev !== undefined && prev !== String(v)) {
         dd.classList.remove("changed");
         void dd.offsetWidth; // mulai ulang animasi
         dd.classList.add("changed");
       }
     });
-    $("coverage").textContent = c.no_host_data ? `${c.no_host_data} ONT tidak melaporkan data host, jadi tidak ikut dinilai` : "";
+  }
+  // satu kalimat: apa yang harus dilakukan operator sekarang (saat loop, langkahnya sudah ada di kotak tindakan)
+  function renderTodo(s, phase, bad) {
+    const n = s.counts.flapping_macs, off = offCuts(s).filter((c) => c.verdict !== "tetap"), back = offCuts(s).filter((c) => c.verdict === "tetap");
+    const names = (list) => list.map((c) => `${c.name} LAN ${c.port}`).join(", ");
+    const text = phase === "loop" ? ""
+      : phase === "clearing" ? "Tunggu sebentar, jangan menyalakan port atau memasang kabel dulu."
+      : phase === "unknown" ? "Perbaiki sambungan ke switch atau router dulu, karena loop belum bisa dipastikan ada atau tidak."
+      : bad.length ? `Periksa sambungan aplikasi ke ${bad.join(" dan ")} dulu, supaya loop bisa dipastikan ada atau tidak.`
+      : off.length ? `Cek kabel di belakang ${names(off)}, lepas jalur gandanya, baru nyalakan lagi portnya.`
+      : back.length ? `Nyalakan lagi ${names(back)}, karena port itu bukan penyebabnya.`
+      : s.loop.residual ? "Belum perlu mencabut apa pun. Pantau tabel perangkat bolak-balik di bawah."
+      : n ? "Tidak ada. Perangkat yang bolak-balik cukup dipantau." : "Tidak ada.";
+    if (!changed("todo", text)) return;
+    $("todo").hidden = !text;
+    $("todo").innerHTML = text && `<b>Yang perlu dilakukan:</b> ${esc(text)}`;
   }
 
   // ------------------------------------------------------------------ tersangka
   function renderSuspects(s) {
+    // saat normal daftar ini hanya catatan: dilipat supaya tidak terbaca sebagai pekerjaan
+    const n = s.suspects.length, act = s.loop.active || s.loop.known === false;
+    if (changed("susBox", act)) $("susBox").open = act;
+    $("susTitle").textContent = s.loop.active ? "Modem yang perlu diperiksa" : "Modem yang punya ciri rawan loop";
+    $("susSum").textContent = !n ? "Tidak ada modem di daftar ini"
+      : s.loop.active ? `${n} modem, yang paling dicurigai di atas` : `Lihat ${n} modem. ${act ? "Belum tentu ada loop." : "Tidak perlu tindakan selama jaringan normal."}`;
     if (!changed("suspects", s.suspects)) return;
     const el = $("suspects");
     if (!s.suspects.length) {
@@ -354,11 +396,23 @@
 
   // ------------------------------------------------------------------ MAC flapping, sumber, kejadian
   function renderFlapping(s) {
-    if (!changed("flapping", s.flapping)) return;
+    const lp = s.loop, blind = !readable(s, "cisco");
+    if (!changed("flapping", [s.flapping, lp.active, lp.residual, blind])) return;
+    const names = {};
+    [...s.suspects, ...s.flapping.flatMap((f) => f.wifi || [])].forEach((x) => { if (x.trunk && x.trunk_name) names[x.trunk] = x.trunk_name; });
+    const port = (p) => (names[p] ? `${names[p]} (${p})` : p);
+    const place = (f) => {
+      const w = (f.wifi || [])[0];
+      return w ? `<b>Wi-Fi ${esc(w.name)}</b>${w.ssid ? `<br><span class="hint">${esc(w.ssid)}</span>` : ""}`
+        : f.onts.length ? `Modem <span class="mono">${esc(f.onts.join(", "))}</span>` : `Lokasi belum diketahui<br><span class="hint">${esc(f.kind)}</span>`;
+    };
+    const note = lp.active ? "Lokasi di tabel ini hanya petunjuk tempat perangkat tersambung, belum tentu penyebab loop."
+      : lp.residual ? "Belum termasuk loop, tetapi mungkin ada jalur ganda. Pantau apakah jumlahnya bertambah."
+      : "Jumlahnya sedikit, jadi belum termasuk loop. Bisa saja hanya HP yang berpindah sinyal antar-modem.";
     $("flapping").innerHTML = s.flapping.length
-      ? `<div class="xscroll"><table><thead><tr><th>MAC</th><th class="num">Pindah</th><th>Antara port</th><th>Jenis</th><th>SSID</th></tr></thead><tbody>${s.flapping.map((f) =>
-          `<tr><td class="mono">${esc(f.mac)}</td><td class="num">${f.events}×</td><td class="nowrap">${esc(f.ports.join(" dan "))}</td><td>${esc(f.onts.length ? "host ONT " + f.onts.join(", ") : f.kind)}</td><td>${esc([...new Set((f.wifi || []).map((w) => w.ssid).filter(Boolean))].join(", ") || "-")}</td></tr>`).join("")}</tbody></table></div>`
-      : '<p class="empty">Tidak ada MAC yang berpindah-pindah port.</p>';
+      ? `<p class="hint">${note}</p><div class="xscroll"><table><thead><tr><th>Terhubung di</th><th class="num">Pindah</th><th>Antara</th></tr></thead><tbody>${s.flapping.map((f) =>
+          `<tr><td>${place(f)}<br><span class="mono hint">${esc(f.mac)}</span></td><td class="num">${f.events}×</td><td>${f.ports.map((p) => esc(port(p))).join("<br>")}</td></tr>`).join("")}</tbody></table></div>`
+      : `<p class="empty">${blind ? "Switch tidak terbaca, jadi belum diketahui." : "Aman, tidak ada perangkat yang bolak-balik."}</p>`;
   }
   function renderSources(s) {
     if (changed("sources", s.sources.map((x) => [x.enabled, x.ok, x.error])))
@@ -464,7 +518,7 @@
     set("now1", lastOf(d.flap_events)[1] ?? "–");
     set("now2", lastOf(d.hotspot_active)[1] ?? "–");
     set("now3", `${lastOf(d.strong)[1] ?? 0} / ${lastOf(d.risk)[1] ?? 0}`);
-    $("sub1").textContent = `tertinggi ${max(d.flap_events)} pada rentang ini, klik titik untuk melihat MAC`;
+    $("sub1").textContent = `tertinggi ${max(d.flap_events)} kali, klik titik untuk melihat perangkatnya`;
     $("sub2").textContent = `tertinggi ${max(d.hotspot_active)} pada rentang ini`;
   }
   const NAMES = [["pindah port"], ["user"], ["tersangka kuat", "berisiko"]];
@@ -625,7 +679,7 @@
     const n = idx >= 0 ? d.flap_events[idx] : null;
     const when = moveSel?.range ? `dalam ${hours} jam terakhir`
       : r.samples > 1 ? `pukul ${fmtTime(start)}–${fmtTime(end)}` : `pukul ${fmtTime(end)}`;
-    const title = moveSel ? `MAC yang pindah port ${when}` : `Titik tertinggi: MAC yang pindah port ${when}`;
+    const title = moveSel ? `MAC yang pindah port ${when}` : `Saat terparah, ${when} (bukan kondisi sekarang)`;
     const sub = moveSel?.range
       ? `${r.macs.length} MAC berbeda. Angka "pindah" adalah jumlah tertinggi dalam satu pemeriksaan.`
       : `${n} perpindahan${r.samples > 1 ? ` (tertinggi dari ${r.samples} pemeriksaan)` : ""}. Klik titik lain di grafik untuk melihat waktu lain.`;
@@ -680,6 +734,7 @@
       $("statusTitle").textContent = "Aplikasi tidak bisa dihubungi";
       $("statusSub").textContent = "Periksa apakah service ont-loop-detector masih berjalan, lalu muat ulang halaman.";
       $("statusAction").hidden = true;
+      $("todo").hidden = true; last.todo = undefined;
       $("statusWhy").innerHTML = "";
     }
   }

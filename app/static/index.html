@@ -28,6 +28,7 @@
       <div class="state-line"><span class="beacon"></span><span id="stateLine">Menyambung ke aplikasi</span></div>
       <h1 id="statusTitle">Memuat data…</h1>
       <p id="statusSub"></p>
+      <p class="todo" id="todo" hidden></p>
       <div class="action" id="statusAction" hidden></div>
       <div id="cuts"></div>
       <div id="lastLoop"></div>
@@ -48,24 +49,38 @@
         <button type="button" data-h="24">24 jam</button>
       </div>
     </div>
-    <p class="hint">Area berarsir merah menandai waktu loop terjadi. Angka besar di kanan adalah nilai terbaru.</p>
+    <p class="hint">Area merah = saat loop terjadi. Angka besar = nilai terbaru. Pada grafik pertama, garis rendah berarti normal; naik lalu bertahan tinggi berarti perlu dicurigai.</p>
     <div class="charts" id="charts">
-      <div class="chart" style="--tc:var(--f-orange)"><div class="chart-head"><span class="ico"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3h5v5"/><path d="M4 20 21 3"/><path d="M21 16v5h-5"/><path d="M15 15l6 6"/><path d="M4 4l5 5"/></svg></span><div class="ct"><h3>MAC berpindah port</h3><small id="sub1">per pemeriksaan</small></div><b class="now" id="now1">–</b></div><div id="c1"></div></div>
+      <div class="chart" style="--tc:var(--f-orange)"><div class="chart-head"><span class="ico"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3h5v5"/><path d="M4 20 21 3"/><path d="M21 16v5h-5"/><path d="M15 15l6 6"/><path d="M4 4l5 5"/></svg></span><div class="ct"><h3>Perpindahan perangkat antar-OLT</h3><small id="sub1">per pemeriksaan</small></div><b class="now" id="now1">–</b></div><div id="c1"></div></div>
       <div class="chart" style="--tc:var(--f-aqua)"><div class="chart-head"><span class="ico"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8.5a15 15 0 0 1 20 0"/><path d="M5 12a10.5 10.5 0 0 1 14 0"/><path d="M8.5 15.5a5.5 5.5 0 0 1 7 0"/><circle cx="12" cy="19" r="1"/></svg></span><div class="ct"><h3>User hotspot aktif</h3><small id="sub2">jumlah login hotspot</small></div><b class="now" id="now2">–</b></div><div id="c2"></div></div>
-      <div class="chart" style="--tc:var(--f-red)"><div class="chart-head"><span class="ico"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 2 20h20L12 3Z"/><path d="M12 10v4"/><circle cx="12" cy="17" r=".6"/></svg></span><div class="ct"><h3>ONT yang ditandai</h3><small class="legend"><i class="sw sw-kuat"></i>tersangka kuat <i class="sw sw-risk"></i>berisiko</small></div><b class="now" id="now3">–</b></div><div id="c3"></div></div>
+      <div class="chart" style="--tc:var(--f-red)"><div class="chart-head"><span class="ico"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 2 20h20L12 3Z"/><path d="M12 10v4"/><circle cx="12" cy="17" r=".6"/></svg></span><div class="ct"><h3>Modem yang dicurigai</h3><small class="legend"><i class="sw sw-kuat"></i>tersangka kuat <i class="sw sw-risk"></i>berisiko</small></div><b class="now" id="now3">–</b></div><div id="c3"></div></div>
     </div>
     <div class="moves" id="moves" aria-live="polite"></div>
-    <details class="tableview"><summary>Lihat angka chart sebagai tabel</summary><div id="seriesTable"></div></details>
+    <details class="tableview"><summary>Lihat angka grafik sebagai tabel</summary><div id="seriesTable"></div></details>
   </section>
 
   <div class="cols reveal" style="--i:3">
+    <div>
     <section class="block">
-      <div class="block-head"><h2 style="--tc:var(--f-red)"><span class="ico"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 2 20h20L12 3Z"/><path d="M12 10v4"/><circle cx="12" cy="17" r=".6"/></svg></span>ONT yang perlu diperiksa</h2><span class="hint" id="coverage"></span></div>
-      <div id="suspects" class="suspects"></div>
+      <div class="block-head"><h2 style="--tc:var(--f-red)"><span class="ico"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 2 20h20L12 3Z"/><path d="M12 10v4"/><circle cx="12" cy="17" r=".6"/></svg></span><span id="susTitle">Modem yang perlu diperiksa</span></h2></div>
+      <details class="sus-box" id="susBox"><summary id="susSum">Memuat…</summary><div id="suspects" class="suspects"></div></details>
     </section>
+    <details class="block terms" open>
+      <summary>Arti istilah di halaman ini</summary>
+      <dl>
+        <div><dt>Loop</dt><dd>Kabel atau modem membentuk jalur melingkar, sehingga data berputar dan internet pelanggan terganggu.</dd></div>
+        <div><dt>Perangkat bolak-balik</dt><dd>HP atau modem yang sebentar terlihat di satu OLT, sebentar di OLT lain. Satu atau dua bisa wajar. Banyak sekaligus adalah tanda loop.</dd></div>
+        <div><dt>VLAN diblokir MikroTik</dt><dd>Router memutus jaringan itu sementara karena paketnya sendiri kembali. "Tidak" belum tentu bersih, sebab loop sebagian tidak terlihat oleh router.</dd></div>
+        <div><dt>MAC</dt><dd>Nomor pengenal perangkat, biasanya tertulis di stiker modem.</dd></div>
+        <div><dt>Berisiko</dt><dd>Modem dengan ciri yang sering terkait loop, misalnya ada hotspot lewat port LAN. Belum tentu bermasalah.</dd></div>
+        <div><dt>Tersangka kuat</dt><dd>Saat loop, ada perangkat di port LAN modem itu yang ikut bolak-balik. Uji dulu sebelum memastikan.</dd></div>
+        <div><dt>Rantai</dt><dd>Urutan modem yang disambung lewat kabel LAN: OLT, modem induk, lalu modem turunan.</dd></div>
+      </dl>
+    </details>
+    </div>
     <aside>
       <section class="block">
-        <div class="block-head"><h2 style="--tc:var(--f-orange)"><span class="ico"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3h5v5"/><path d="M4 20 21 3"/><path d="M21 16v5h-5"/><path d="M15 15l6 6"/><path d="M4 4l5 5"/></svg></span>MAC yang berpindah-pindah</h2></div>
+        <div class="block-head"><h2 style="--tc:var(--f-orange)"><span class="ico"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3h5v5"/><path d="M4 20 21 3"/><path d="M21 16v5h-5"/><path d="M15 15l6 6"/><path d="M4 4l5 5"/></svg></span>Perangkat yang bolak-balik</h2></div>
         <div id="flapping"></div>
       </section>
       <section class="block">
