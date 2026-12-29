@@ -354,7 +354,8 @@ def analyze(
         else:
             kind = "tidak dikenal"
         wifi = [{**identity(onts_by_id[i]), "ssid": onts_by_id[i].client_ssid.get(m, "")} for i in sorted(wifi_at.get(m, ()))]
-        return {"mac": m, "events": n, "ports": sorted(ports[m]), "kind": kind, "onts": owners, "wifi": wifi}
+        lan = [identity(onts_by_id[i]) for i in sorted(lan_at.get(m, ()))]
+        return {"mac": m, "events": n, "ports": sorted(ports[m]), "kind": kind, "onts": owners, "wifi": wifi, "lan": lan}
 
     flap_list = [describe(m, n) for m, n in sorted(flapping.items(), key=lambda kv: -kv[1])]
     # semua MAC yang pindah port di jendela ini (termasuk sekali pindah); jumlah events-nya = flap_events

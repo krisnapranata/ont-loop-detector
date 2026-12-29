@@ -122,6 +122,8 @@ Rules that are easy to break:
 - `loop.active` means *right now*: a VLAN blocked by loop-protect, the router's own MAC coming back within
   `RECENT_SEC`, ≥ `loop_min_moving_macs` distinct MACs moving within `RECENT_SEC`, or a broadcast storm on an
   OLT trunk. A few MACs still flapping without those is `loop.residual`, shown as normal with a note.
+- `Monitor._flap_age` adds `since` / `lingering` to each `flapping` entry from the stored `moves` (survives restarts).
+  `lingering` (≥ `FLAP_LONG_SEC`) only asks the operator to look; it never makes `loop.active` true.
 - `chains` (which registered path to check, tip first) flags a child modem whose MAC flaps or shows up on a
   trunk other than its induk's. Sticker MACs match within ±`MAC_SPREAD`. Most ONTs do not report LAN hosts
   (`counts.lan_reporting`), so never word a suspect as certain.

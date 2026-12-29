@@ -46,7 +46,8 @@ MikroTik (hanya yang sedang online), lalu dari nama Wi-Fi ONT (teks setelah `@`)
 SSID milik tersangka, milik modem yang terkait, dan tempat perangkat yang berpindah-pindah tersambung;
 dua yang terakhir hanya petunjuk. SSID AP/repeater yang tidak terdaftar di ACS tidak bisa dibaca. Tersangka sepanjang kejadian tersimpan di "Riwayat kejadian".
 Baris "Yang perlu dilakukan" di kotak paling atas merangkum langkah berikutnya, dan tiap angka ringkas disertai artinya
-(Aman, Wajar, Pantau, Bahaya, atau Tidak diketahui bila sumbernya gagal dibaca).
+(Aman, Wajar, Pantau, Bahaya, atau Tidak diketahui bila sumbernya gagal dibaca). Satu perangkat yang terus bolak-balik
+lebih dari 15 menit juga ditandai Pantau; tombol "Cara menangani" di tabelnya berisi langkah uji sesuai lokasinya.
 
 Status di dashboard mengikuti keadaan **saat ini**. "Loop sedang terjadi" hanya tampil bila ada VLAN yang diblokir
 router, MAC router kembali dari jaringan, badai broadcast, atau banyak perangkat pindah port dalam satu menit.

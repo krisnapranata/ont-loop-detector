@@ -271,6 +271,7 @@
   }
   // sumber yang gagal dibaca tidak boleh tampil sebagai "aman"
   const readable = (s, name) => s.replay || s.sources.some((x) => x.name === name && x.enabled && x.ok);
+  const lingering = (s) => s.flapping.filter((f) => f.lingering);
   const offCuts = (s) => s.cuts.filter((c) => !c.on_ts);
   // tiap kartu: [kunci, judul, nilai, keadaan, label keadaan, arti]
   function figureItems(s) {
@@ -278,6 +279,7 @@
     const n = lp.active ? Math.max(c.flapping_macs, (s.moved || []).length) : c.flapping_macs;
     const flap = !readable(s, "cisco") ? ["?", "unknown", "Tidak diketahui", "Switch tidak terbaca, jadi belum tentu aman."]
       : lp.active ? [n, n ? "bad" : "watch", n ? "Bahaya" : "Pantau", n ? "Perangkat ini terlihat berpindah OLT dalam beberapa menit terakhir." : "Tanda loop datang dari sumber lain, lihat kotak di atas."]
+      : lingering(s).length ? [n, "watch", "Pantau", `${lingering(s).length} perangkat tidak mereda lebih dari 15 menit. Tekan "Cara menangani" di tabel bawah.`]
       : lp.residual ? [n, "watch", "Pantau", "Mungkin ada jalur ganda. Lihat apakah jumlahnya bertambah."]
       : n ? [n, "ok", "Wajar", "Satu atau dua HP bisa saja hanya berpindah sinyal antar-modem."]
       : [0, "ok", "Aman", "Tidak ada perangkat yang terlihat di dua OLT."];
@@ -317,12 +319,14 @@
   function renderTodo(s, phase, bad) {
     const n = s.counts.flapping_macs, off = offCuts(s).filter((c) => c.verdict !== "tetap"), back = offCuts(s).filter((c) => c.verdict === "tetap");
     const names = (list) => list.map((c) => `${c.name} LAN ${c.port}`).join(", ");
+    const long = lingering(s).length ? `${lingering(s).length} perangkat terus bolak-balik lebih dari 15 menit. Tekan "Cara menangani" di tabel perangkat bolak-balik.` : "";
     const text = phase === "loop" ? ""
       : phase === "clearing" ? "Tunggu sebentar, jangan menyalakan port atau memasang kabel dulu."
       : phase === "unknown" ? "Perbaiki sambungan ke switch atau router dulu, karena loop belum bisa dipastikan ada atau tidak."
       : bad.length ? `Periksa sambungan aplikasi ke ${bad.join(" dan ")} dulu, supaya loop bisa dipastikan ada atau tidak.`
-      : off.length ? `Cek kabel di belakang ${names(off)}, lepas jalur gandanya, baru nyalakan lagi portnya.`
+      : off.length ? `Cek kabel di belakang ${names(off)}, lepas jalur gandanya, baru nyalakan lagi portnya.${long && ` Selain itu, ${long}`}`
       : back.length ? `Nyalakan lagi ${names(back)}, karena port itu bukan penyebabnya.`
+      : long ? long
       : s.loop.residual ? "Belum perlu mencabut apa pun. Pantau tabel perangkat bolak-balik di bawah."
       : n ? "Tidak ada. Perangkat yang bolak-balik cukup dipantau." : "Tidak ada.";
     if (!changed("todo", text)) return;
@@ -408,12 +412,43 @@
     };
     const note = lp.active ? "Lokasi di tabel ini hanya petunjuk tempat perangkat tersambung, belum tentu penyebab loop."
       : lp.residual ? "Belum termasuk loop, tetapi mungkin ada jalur ganda. Pantau apakah jumlahnya bertambah."
+      : lingering(s).length ? "Belum termasuk loop, tetapi ada yang tidak mereda. Mungkin ada jalur ganda kecil, jadi perlu ditelusuri."
       : "Jumlahnya sedikit, jadi belum termasuk loop. Bisa saja hanya HP yang berpindah sinyal antar-modem.";
     $("flapping").innerHTML = s.flapping.length
       ? `<p class="hint">${note}</p><div class="xscroll"><table><thead><tr><th>Terhubung di</th><th class="num">Pindah</th><th>Antara</th></tr></thead><tbody>${s.flapping.map((f) =>
-          `<tr><td>${place(f)}<br><span class="mono hint">${esc(f.mac)}</span></td><td class="num">${f.events}×</td><td>${f.ports.map((p) => esc(port(p))).join("<br>")}</td></tr>`).join("")}</tbody></table></div>`
+          `<tr><td>${place(f)}<br><span class="mono hint">${esc(f.mac)}</span><br><span class="hint">Sejak ${fmtTime(f.since)}</span>${f.lingering ? ' <span class="mv-badge hot">tidak mereda</span>' : ""}
+            <br><button type="button" class="btn small" data-help="${esc(f.mac)}">Cara menangani</button></td><td class="num">${f.events}×</td><td>${f.ports.map((p) => esc(port(p))).join("<br>")}</td></tr>`).join("")}</tbody></table></div>`
       : `<p class="empty">${blind ? "Switch tidak terbaca, jadi belum diketahui." : "Aman, tidak ada perangkat yang bolak-balik."}</p>`;
   }
+  // langkah uji untuk satu perangkat; semuanya dijalankan operator, tidak ada yang otomatis
+  function openHelp(f) {
+    const wifi = (f.wifi || [])[0], lan = f.lan || [], loop = lastState?.loop.active;
+    const steps = [
+      ...lan.map((x) => `<b>Cek port LAN ${esc(x.name)}.</b> Perangkat ini pernah tercatat di port LAN modem itu. Lihat port mana yang tersambung, telusuri kabelnya, atau matikan satu port sebagai uji. ${UI.lan.button(x.id, x.name, 0)}`),
+      wifi && `<b>Matikan modem ${esc(wifi.name)} sebentar.</b> Perangkat ini tercatat di Wi-Fi modem itu. Minta orang di lokasi mencabut listriknya. Pelanggan di modem itu putus selama diuji.`,
+      `<b>Matikan Wi-Fi di perangkatnya.</b> Kalau pemiliknya bisa dihubungi, minta mematikan Wi-Fi sebentar.${!wifi && !lan.length ? " Lokasinya belum diketahui, jadi cocokkan nomor MAC di atas dengan stiker modem atau pengaturan Wi-Fi HP." : ""}`,
+    ].filter(Boolean);
+    const d = document.createElement("dialog");
+    d.className = "ask wide";
+    d.innerHTML = `<h2>Cara menangani perangkat bolak-balik</h2>
+      <p><span class="mono">${esc(f.mac)}</span>, ${f.events} kali pindah dalam beberapa menit terakhir, sejak ${fmtDay(f.since)}. Cocokkan nomor ini, karena nama lokasinya bisa berubah.</p>
+      ${loop ? "<p><b>Loop sedang terjadi.</b> Ikuti dulu langkah di kotak paling atas.</p>" : ""}
+      <h3>Lakukan satu per satu</h3>
+      <ol class="steps">${steps.map((t) => `<li>${t}</li>`).join("")}</ol>
+      <h3>Setelah tiap langkah</h3>
+      <p>Tunggu 3–5 menit, lalu lihat perangkat ini di tabel.</p>
+      <ul class="links"><li><b>Hilang dari tabel:</b> sumbernya di titik yang baru dimatikan. Cari kabel LAN yang menyambungkannya ke modem lain dan lepas. Kalau tidak ada kabel seperti itu, kemungkinan HP-nya hanya berebut sinyal dua modem, dan itu tidak berbahaya.</li>
+        <li><b>Masih ada:</b> nyalakan lagi yang tadi dimatikan, lalu lanjut ke langkah berikutnya.</li></ul>
+      <div class="ask-actions"><button type="button" class="btn primary" data-x>Tutup</button></div>`;
+    document.body.appendChild(d);
+    d.onclose = () => d.remove();
+    d.querySelector("[data-x]").onclick = () => d.close();
+    d.showModal();
+  }
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-help]"), f = b && lastState?.flapping.find((x) => x.mac === b.dataset.help);
+    if (f) openHelp(f);
+  });
   function renderSources(s) {
     if (changed("sources", s.sources.map((x) => [x.enabled, x.ok, x.error])))
       $("sources").innerHTML = s.sources.map((x) => {

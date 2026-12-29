@@ -17,6 +17,7 @@ log = logging.getLogger("monitor")
 # Router membuka blokir VLAN sebentar lalu memblokir lagi bila loop masih ada, jadi kejadian baru ditutup
 # setelah sekian detik tanpa tanda loop. Dashboard sudah berhenti menyebut "loop" sejak tanda itu hilang.
 CLEAR_SEC = 120
+FLAP_LONG_SEC = 900  # MAC yang bolak-balik selama ini tanpa mereda perlu ditelusuri, walau hanya satu
 # Loop-protect menahan VLAN sampai 5 menit walau kabelnya sudah dicabut, jadi hasil mematikan port LAN baru bisa
 # dinilai setelah router sempat membukanya lagi.
 CUT_WAIT_SEC = 420
@@ -104,6 +105,7 @@ class Monitor:
             a["replay"] = self.replay
             a["telegram"] = self.notifier.enabled
             a["incident_start"] = int(self._incident_start) or None
+            self._flap_age(a)
             self.store.add_sample(a)
             if now - self._last_prune > 3600:
                 self.store.prune(self.cfg.retention_days)
@@ -111,6 +113,13 @@ class Monitor:
             with self._lock:
                 self.state = a
             return a
+
+    def _flap_age(self, a: dict) -> None:
+        """Satu perangkat saja bukan loop, tetapi bila tidak mereda bisa jadi ada jalur ganda kecil: tandai."""
+        since = self.store.flap_since([f["mac"] for f in a["flapping"]][:200], a["ts"])
+        for f in a["flapping"]:
+            f["since"] = since.get(f["mac"], a["ts"])
+            f["lingering"] = a["ts"] - f["since"] >= FLAP_LONG_SEC
 
     def _track(self, a: dict, now: float) -> None:
         active = a["loop"]["active"]

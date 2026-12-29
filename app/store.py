@@ -177,6 +177,21 @@ class Store:
                 out[k].append((min(vals) if k == "hotspot_active" else max(vals)) if vals else None)
         return out
 
+    def flap_since(self, macs: list[str], now: int, gap: int = 300, back: int = 86400) -> dict[str, int]:
+        """Sejak kapan tiap MAC terus berpindah-pindah. Jeda lebih dari `gap` detik memutus rangkaiannya,
+        jadi satu pemeriksaan yang gagal atau aplikasi yang dimulai ulang tidak mengulang hitungan."""
+        out = {m: now for m in macs}
+        if not macs:
+            return out
+        with self._lock:
+            rows = self._db.execute(
+                f"SELECT ts, mac FROM moves WHERE ts>=? AND ts<=? AND flapping=1 AND mac IN ({','.join('?' * len(macs))})"
+                " ORDER BY ts DESC", (now - back, now, *macs)).fetchall()
+        for r in rows:
+            if out[r["mac"]] - r["ts"] <= gap:
+                out[r["mac"]] = r["ts"]
+        return out
+
     def moves(self, start: int, end: int) -> dict:
         """MAC yang pindah port pada pemeriksaan di antara start..end (detik), digabung per MAC.
 
